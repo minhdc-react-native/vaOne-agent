@@ -52,7 +52,7 @@ const createEmptyAccount = (): ITaxAccount => ({
     invoice_type: "[1,2,3,4]",
     auto_sync: false,
     access_code: "",
-    type_app: "vaOnline",
+    type_app: "vaOne",
     user_app: "",
     pass_app_key: "",
     org_unit: "",
