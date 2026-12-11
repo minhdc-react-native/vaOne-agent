@@ -4,6 +4,17 @@ use crate::services::other_invoice::m_invoice::run_sync_flow_m_invoice;
 use crate::services::other_invoice::save_invoice::run_sync_flow_save_invoice;
 use crate::services::tct::fetch_invoices::run_sync_flow;
 
+/// Loại hóa đơn hợp lệ: 1..=4. Kiểm tra trước khi đánh dấu running: giá trị
+/// lạ trước đây làm get_url() panic trong task, để tenant kẹt running = true
+/// và mọi lần đồng bộ sau đều bị từ chối.
+fn validate_invoice_type(invoice_type: u8) -> Result<(), String> {
+    if (1..=4).contains(&invoice_type) {
+        Ok(())
+    } else {
+        Err(format!("Loại hóa đơn không hợp lệ: {invoice_type}"))
+    }
+}
+
 #[tauri::command]
 pub fn get_sync_state(tenant_id: String) -> Option<SyncState> {
     crate::state::get_sync(&tenant_id)
@@ -19,6 +30,8 @@ pub async fn start_invoice_tct_sync(
     token: String, // Token của TCT
     delay: u64,
 ) -> Result<(), String> {
+    validate_invoice_type(invoice_type)?;
+
     if !crate::state::try_start_sync(&tenant_id, "TCT") {
         return Ok(());
     }
@@ -63,6 +76,8 @@ pub async fn start_m_invoice_sync(
     delay: u64,
     tax_code: String,
 ) -> Result<(), String> {
+    validate_invoice_type(invoice_type)?;
+
     if !crate::state::try_start_sync(&tenant_id, "M-SMI") {
         return Ok(());
     }
@@ -106,6 +121,8 @@ pub async fn start_save_invoice_sync(
     delay: u64,
     id_account: String,
 ) -> Result<(), String> {
+    validate_invoice_type(invoice_type)?;
+
     if !crate::state::try_start_sync(&tenant_id, "SAVE-INVOICE") {
         return Ok(());
     }

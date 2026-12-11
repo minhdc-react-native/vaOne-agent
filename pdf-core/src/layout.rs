@@ -49,12 +49,12 @@ impl TextLayout {
             &fonts.regular
         };
 
-        let face = match Face::parse(pdf_font.bytes, 0) {
-            Ok(face) => face,
-            Err(_) => return 0.0,
+        let face = match pdf_font.face() {
+            Some(face) => face,
+            None => return 0.0,
         };
 
-        Self::measure_width(&face, text, font_size_px)
+        Self::measure_width(face, text, font_size_px)
     }
 
     pub fn measure_text_bbox(face: &Face, text: &str, font_size_px: f32) -> (f32, f32, f32) {
@@ -134,7 +134,7 @@ impl TextLayout {
         layout: &TextLayoutResult,
     ) -> f32 {
         let font = fonts.font(item);
-        let face = Face::parse(font.bytes, 0).unwrap();
+        let face = font.face().expect("Cannot parse font");
 
         let units = face.units_per_em() as f32;
         let ascender = face.ascender() as f32;
@@ -260,11 +260,11 @@ impl TextLayout {
     fn measure_run_width(fonts: &PdfFonts, run: &TextRun, default_font_size: f32) -> f32 {
         let font = fonts.font_by_style(run.style.bold, run.style.italic);
 
-        let face = Face::parse(font.bytes, 0).unwrap();
+        let face = font.face().expect("Cannot parse font");
 
         let size = run.style.font_size.unwrap_or(default_font_size);
 
-        Self::measure_width(&face, &run.text, size)
+        Self::measure_width(face, &run.text, size)
     }
 
     fn split_runs(runs: Vec<TextRun>) -> Vec<TextRun> {

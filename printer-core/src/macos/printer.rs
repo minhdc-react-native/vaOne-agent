@@ -186,7 +186,10 @@ pub fn print_pdf(options: PrintOptions, pdf_path: &str) -> Result<i32> {
         if let Some(paper) = options.paper {
             option_names.push(CString::new("media").unwrap());
 
-            option_values.push(CString::new(paper).unwrap());
+            // Dữ liệu từ request HTTP: chuỗi chứa NUL thì báo lỗi, không panic.
+            option_values.push(
+                CString::new(paper).map_err(|e| PrinterError::Message(e.to_string()))?,
+            );
         }
 
         // landscape
@@ -207,7 +210,9 @@ pub fn print_pdf(options: PrintOptions, pdf_path: &str) -> Result<i32> {
         if let Some(page_ranges) = options.page_ranges {
             option_names.push(CString::new("page-ranges").unwrap());
 
-            option_values.push(CString::new(page_ranges).unwrap());
+            option_values.push(
+                CString::new(page_ranges).map_err(|e| PrinterError::Message(e.to_string()))?,
+            );
         }
 
         // Convert sang cups_option_t
@@ -244,13 +249,23 @@ pub fn get_printer_status(printer: &str) -> Result<PrinterStatus> {
     unsafe {
         let printer = CString::new(printer).map_err(|e| PrinterError::Message(e.to_string()))?;
 
-        let dest = cupsGetNamedDest(std::ptr::null_mut(), printer.as_ptr(), std::ptr::null());
+        let dest_ptr = cupsGetNamedDest(std::ptr::null_mut(), printer.as_ptr(), std::ptr::null());
 
-        if dest.is_null() {
+        if dest_ptr.is_null() {
             return Err(PrinterError::Message("Không tìm thấy máy in.".into()));
         }
 
-        let dest = &*dest;
+        // cupsGetNamedDest cấp phát mới: phải giải phóng sau khi đọc xong
+        // (trước đây bị rò rỉ mỗi lần in).
+        struct DestGuard(*mut cups_dest_t);
+        impl Drop for DestGuard {
+            fn drop(&mut self) {
+                unsafe { cupsFreeDests(1, self.0) };
+            }
+        }
+        let _dest_guard = DestGuard(dest_ptr);
+
+        let dest = &*dest_ptr;
 
         let get = |name: &str| -> Option<String> {
             let key = CString::new(name).unwrap();
@@ -302,8 +317,17 @@ pub fn get_printer_status(printer: &str) -> Result<PrinterStatus> {
     }
 }
 
+/// Bỏ hậu tố mức độ của CUPS: "-error" / "-warning" / "-report".
+fn reason_base(reason: &str) -> &str {
+    reason
+        .strip_suffix("-error")
+        .or_else(|| reason.strip_suffix("-warning"))
+        .or_else(|| reason.strip_suffix("-report"))
+        .unwrap_or(reason)
+}
+
 fn translate_reason(reason: &str) -> &'static str {
-    match reason {
+    match reason_base(reason) {
         "offline" | "offline-report" => "Máy in đang ngoại tuyến",
 
         "media-empty" | "media-empty-report" => "Máy in hết giấy",
@@ -328,21 +352,21 @@ fn translate_reason(reason: &str) -> &'static str {
 }
 
 fn is_error_reason(reason: &str) -> bool {
+    // CUPS: "-report" chỉ là thông tin; không hậu tố, "-error", "-warning"
+    // mới là trạng thái lỗi. Trước đây coi "-report" là lỗi (từ chối in
+    // nhầm) và bỏ sót "-error" (vd. media-jam-error, offline-error).
+    if reason.ends_with("-report") {
+        return false;
+    }
+
     matches!(
-        reason,
+        reason_base(reason),
         "offline"
-            | "offline-report"
             | "media-empty"
-            | "media-empty-report"
             | "media-jam"
-            | "media-jam-report"
             | "door-open"
-            | "door-open-report"
             | "paused"
-            | "paused-report"
             | "toner-empty"
-            | "toner-empty-report"
             | "marker-supply-empty"
-            | "marker-supply-empty-report"
     )
 }

@@ -87,7 +87,7 @@ where
 
     let bytes = pdf.save(&PdfSaveOptions::default(), &mut warnings);
 
-    Ok(bytes)
+    Ok(compress_page_streams(bytes))
 }
 
 pub fn render_page<F>(
@@ -99,62 +99,73 @@ pub fn render_page<F>(
 where
     F: FnMut(serde_json::Value),
 {
-    anyhow::ensure!(!docs.is_empty(), "docs is empty");
-
-    let mut pdf = PdfDocument::new("Report");
-    let fonts = load_fonts(&mut pdf)?;
-
-    let mut prepared = Vec::new();
-
-    for (i, data) in datas.into_iter().enumerate() {
-        let doc = docs.get(i).cloned().unwrap_or_else(|| docs[0].clone());
-
-        prepared.push(prepare_report(doc, data, &fonts)?);
-    }
-    // println!("prepared {:#?}", prepared);
-    // Tính tổng số trang
-    let total_pages: usize = prepared.iter().map(|r| r.pages.len()).sum();
-
-    // Render
-    let mut start_page = 1;
-    let total = prepared.len();
-    // page number
-    let mut start_page_number = 1;
-    let mut total_pages_number = total_pages;
-
-    for (index, report) in prepared.into_iter().enumerate() {
-        let continuous_page_numbering = report.ctx.continuous_page_numbering;
-        if !continuous_page_numbering {
-            total_pages_number = report.pages.len();
-        }
-        progress(json!({
-            "currentReport": index + 1,
-            "totalReport": total,
-        }));
-        start_page = render_single(
-            &mut pdf,
-            &fonts,
-            report,
-            start_page,
-            total_pages,
-            start_page_number,
-            total_pages_number,
-            progress,
-        )?;
-        start_page_number = start_page;
-        if !continuous_page_numbering {
-            start_page_number = 1;
-        }
-    }
-    progress(json!({
-        "message": "Đang lưu file pdf...",
-        "current":0
-    }));
-    let mut warnings = Vec::new();
-    let bytes = pdf.save(&PdfSaveOptions::default(), &mut warnings);
+    // Trước đây là bản sao gần như y hệt render_bytes: dùng chung để hai
+    // đường render không bị lệch nhau khi sửa.
+    let bytes = render_bytes(docs, datas, progress)?;
     std::fs::write(output, bytes)?;
 
     Ok(())
+}
+
+/// Nén (FlateDecode) content stream của các trang.
+///
+/// printpdf 0.8.2 bỏ qua `optimize` (lệnh compress bị comment trong thư viện)
+/// nên mỗi trang là text thô ~45KB. Chỉ nén content stream của trang (không
+/// đụng font/ảnh). Lỗi ở bất kỳ bước nào thì trả lại bytes gốc.
+fn compress_page_streams(bytes: Vec<u8>) -> Vec<u8> {
+    use flate2::{write::ZlibEncoder, Compression};
+    use lopdf::{Document, Object};
+    use std::io::Write;
+
+    let mut doc = match Document::load_mem(&bytes) {
+        Ok(doc) => doc,
+        Err(e) => {
+            eprintln!("[pdf-core] Bỏ qua nén PDF (load lỗi): {e}");
+            return bytes;
+        }
+    };
+
+    let content_ids: Vec<_> = doc
+        .get_pages()
+        .values()
+        .flat_map(|page_id| doc.get_page_contents(*page_id))
+        .collect();
+
+    for id in content_ids {
+        let Ok(Object::Stream(stream)) = doc.get_object_mut(id) else {
+            continue;
+        };
+        // Đã có filter (đã nén) thì bỏ qua.
+        if stream.dict.get(b"Filter").is_ok() {
+            continue;
+        }
+        // Mức nén mặc định: Stream::compress() của lopdf dùng mức "best",
+        // chậm gần gấp đôi tổng thời gian render mà file chỉ nhỏ hơn chút ít.
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+        let compressed = match encoder
+            .write_all(&stream.content)
+            .and_then(|_| encoder.finish())
+        {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("[pdf-core] Bỏ qua nén PDF (compress lỗi): {e}");
+                return bytes;
+            }
+        };
+        if compressed.len() < stream.content.len() {
+            stream.dict.set("Filter", "FlateDecode");
+            stream.set_content(compressed);
+        }
+    }
+
+    let mut out = Vec::with_capacity(bytes.len() / 4);
+    match doc.save_to(&mut out) {
+        Ok(_) => out,
+        Err(e) => {
+            eprintln!("[pdf-core] Bỏ qua nén PDF (save lỗi): {e}");
+            bytes
+        }
+    }
 }
 
 fn render_single<F>(

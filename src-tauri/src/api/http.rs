@@ -227,8 +227,23 @@ pub async fn post_data(
     serde_json::from_str(&text).map_err(|e| e.to_string())
 }
 
+/// Client riêng cho tải ảnh nền: dùng lại kết nối giữa các lần gọi, nhưng
+/// KHÔNG dùng cookie jar của phiên ERP (URL ảnh có thể là domain bất kỳ).
+static IMAGE_CLIENT: std::sync::OnceLock<Client> = std::sync::OnceLock::new();
+
 pub async fn get_image_base64(url: &str) -> Result<String, String> {
-    let client = Client::builder().cookie_store(true).build().unwrap();
+    let client = match IMAGE_CLIENT.get() {
+        Some(c) => c,
+        None => {
+            let c = Client::builder()
+                .cookie_store(true)
+                .connect_timeout(std::time::Duration::from_secs(15))
+                .timeout(std::time::Duration::from_secs(60))
+                .build()
+                .map_err(|e| e.to_string())?;
+            IMAGE_CLIENT.get_or_init(|| c)
+        }
+    };
 
     let response = client.get(url).send().await.map_err(|e| e.to_string())?;
 

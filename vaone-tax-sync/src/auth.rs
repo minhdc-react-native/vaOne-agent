@@ -96,7 +96,8 @@ struct CaptchaResponse {
     content: String,
 }
 
-#[derive(Debug, Serialize)]
+// Không derive Debug: struct chứa mật khẩu và mã captcha dạng plaintext.
+#[derive(Serialize)]
 struct LoginRequest<'a> {
     username: &'a str,
     password: &'a str,
@@ -185,10 +186,6 @@ impl TaxAuthService {
             ckey: &captcha.ckey,
             cvalue: captcha_value,
         };
-        // return Err(TaxSyncError::Authentication(format!(
-        //     "payload>> {:#?}",
-        //     payload
-        // )));
 
         let response = self
             .http
@@ -210,9 +207,9 @@ impl TaxAuthService {
 
         if !status.is_success() {
             return Err(TaxSyncError::Authentication(format!(
-                "Đăng nhập thất bại, HTTP {LOGIN_URL}: {} : {:#?}",
-                truncate_body(&body),
-                payload
+                "Đăng nhập thất bại, HTTP {}: {}",
+                status,
+                truncate_body(&body)
             )));
         }
 

@@ -37,7 +37,7 @@ export function useAutoPosition({ referenceRef, popupRef, placement, afterUpdate
         window.addEventListener("resize", onResize);
 
         return () => {
-            window.removeEventListener("scroll", onScrollTest);
+            window.removeEventListener("scroll", onScrollTest, true);
             window.removeEventListener("resize", onResize);
         };
     }, [update]);

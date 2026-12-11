@@ -112,6 +112,21 @@ pub fn run() {
                 .set(app.handle().clone())
                 .expect("APP_HANDLE already initialized");
 
+            // Đăng ký listener "main-ready" NGAY ĐẦU setup: webview "main" được Tauri
+            // tạo trước khi closure setup chạy, nên phải có listener trước khi
+            // frontend kịp phát event.
+            let ready_handle = app.handle().clone();
+            app.handle().once("main-ready", move |_| {
+                finish_startup(&ready_handle, "main-ready");
+            });
+
+            // Dự phòng: frontend lỗi hoặc mount chậm thì vẫn đóng splash sau timeout.
+            let timeout_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(SPLASH_TIMEOUT).await;
+                finish_startup(&timeout_handle, "timeout");
+            });
+
             CURRENT_ROUTE.set(Mutex::new(String::new())).ok();
 
             APP_STATE
@@ -135,15 +150,6 @@ pub fn run() {
             });
 
             println!("[STARTUP] After local server spawn: {:?}", start.elapsed());
-
-            let app_handle = app.handle().clone();
-            tauri::async_runtime::spawn(async move {
-                wait(Some(3000)).await;
-                if let Some(splash) = app_handle.get_webview_window("splash") {
-                    let _ = splash.close();
-                    check_update_on_startup(app_handle, Some(true));
-                }
-            });
 
             app.notification().on_action(|event| {
                 // Chỉ xử lý khi người dùng nhấn vào notification.
@@ -193,37 +199,20 @@ pub fn run() {
 
             let worker_manager = TaxSyncWorkerManager::new(worker);
 
-            // Tự chạy khi ứng dụng khởi động
-            worker_manager.start().map_err(std::io::Error::other)?;
+            // // Tự chạy khi ứng dụng khởi động
+            // worker_manager.start().map_err(std::io::Error::other)?;
 
             app.manage(worker_manager);
 
             app.manage(ProgressStore::default());
             println!("[STARTUP] After worker create: {:?}", start.elapsed());
-            let app_handle = app.handle().clone();
-            let event_app_handle = app_handle.clone();
 
-            app_handle.once("main-ready", move |_| {
-                println!("MAIN WEBVIEW READY");
-
-                MAIN_READY.store(true, Ordering::SeqCst);
-
-                // // Đóng splash
-                // if let Some(splash) = event_app_handle.get_webview_window("splash") {
-                //     let _ = splash.close();
-                // }
-
-                // Kiểm tra cập nhật
-                // let update_handle = event_app_handle.clone();
-                // check_update_on_startup(update_handle, Some(true));
-
-                // // 3. Khởi chạy worker
-                // if let Some(manager) = event_app_handle.try_state::<TaxSyncWorkerManager>() {
-                //     if let Err(e) = manager.start() {
-                //         eprintln!("Failed to start worker: {e}");
-                //     }
-                // }
-            });
+            // Nếu "main-ready" đến trước khi worker được manage thì lúc đó
+            // finish_startup chưa start được worker: start bù ở đây.
+            // manager.start() idempotent nên gọi lại cũng không sao.
+            if MAIN_READY.load(Ordering::SeqCst) {
+                start_worker(app.handle());
+            }
 
             Ok(())
         })
@@ -294,10 +283,64 @@ pub fn run() {
         .expect("error while running tauri application");
 }
 
+/// Thời gian tối đa giữ splash nếu frontend không phát "main-ready".
+const SPLASH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// Kết thúc giai đoạn khởi động: đóng splash và start worker.
+/// Được gọi bởi event "main-ready" hoặc bởi timeout dự phòng; chỉ lần gọi
+/// đầu tiên có tác dụng.
+fn finish_startup(app: &tauri::AppHandle, reason: &str) {
+    if MAIN_READY.swap(true, Ordering::SeqCst) {
+        return;
+    }
+
+    println!("[STARTUP] Finish startup by: {reason}");
+    if reason == "timeout" {
+        eprintln!(
+            "[STARTUP] Không nhận được 'main-ready' sau {:?}, đóng splash dự phòng",
+            SPLASH_TIMEOUT
+        );
+    }
+
+    if let Some(splash) = app.get_webview_window("splash") {
+        let _ = splash.close();
+    }
+
+    //Kiểm tra cập nhật
+    check_update_on_startup(app.clone(), Some(true));
+
+    start_worker(app);
+}
+
+fn start_worker(app: &tauri::AppHandle) {
+    if let Some(manager) = app.try_state::<TaxSyncWorkerManager>() {
+        if let Err(e) = manager.start() {
+            eprintln!("Failed to start worker: {e}");
+        }
+    }
+}
+
+/// Khoảng cách tối thiểu giữa 2 lần cập nhật menu tiến trình.
+/// Mỗi lần set_text/set_enabled là một lượt chờ main thread, nên không
+/// cập nhật cho từng hóa đơn.
+const PROGRESS_MIN_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
+static PROGRESS_LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
 pub fn progress_bar(done: Option<usize>, total: Option<usize>) {
     if let Some(item) = SYNC_MENU.get() {
         match (done, total) {
             (Some(done), Some(total)) => {
+                let done = done.min(total);
+                // Luôn cập nhật lúc bắt đầu/kết thúc; ở giữa thì điều tiết.
+                let is_edge = done == 0 || done == total;
+                {
+                    let mut last = PROGRESS_LAST.lock().unwrap_or_else(|e| e.into_inner());
+                    let now = std::time::Instant::now();
+                    if !is_edge && last.is_some_and(|t| now - t < PROGRESS_MIN_INTERVAL) {
+                        return;
+                    }
+                    *last = Some(now);
+                }
                 let width = 10;
                 let filled = if total == 0 { 0 } else { done * width / total };
                 let percent = if total == 0 { 0 } else { done * 100 / total };

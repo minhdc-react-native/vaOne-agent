@@ -163,7 +163,17 @@ pub async fn render_pdf(
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
     if let Some(options) = req.options {
-        match printer_core::print_pdf(options, output.to_str().unwrap()) {
+        // In (trên Windows là rasterize qua PDFium) mất vài giây: chạy ngoài
+        // thread của tokio để không chặn các request khác.
+        let print_path = output.clone();
+        let print_result = tokio::task::spawn_blocking(move || {
+            printer_core::print_pdf(options, &print_path.to_string_lossy())
+                .map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+        match print_result {
             Ok(_) => {
                 let _ = fs::remove_file(&output);
 

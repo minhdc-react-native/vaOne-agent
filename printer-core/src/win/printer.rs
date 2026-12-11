@@ -99,6 +99,12 @@ pub fn get_printers() -> Result<Vec<PrinterInfo>> {
     }
 }
 
+/// DPI tối đa khi rasterize trang PDF (GDI scale lên DPI máy in).
+const MAX_RENDER_DPI: i32 = 300;
+
+/// Chỉ một job in dùng PDFium/GDI tại một thời điểm.
+static PRINT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub fn print_pdf(options: PrintOptions, pdf_path: &str) -> Result<i32> {
     println!("option={:#?}", options);
 
@@ -124,6 +130,11 @@ pub fn print_pdf(options: PrintOptions, pdf_path: &str) -> Result<i32> {
         return Err(PrinterError::Message(message));
     }
 
+    // PDFium không thread-safe, và mỗi job đều init/destroy thư viện.
+    // Các lệnh in giờ chạy trong spawn_blocking nên có thể song song:
+    // khóa để chỉ một job dùng PDFium + GDI tại một thời điểm.
+    let _print_guard = PRINT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
     let pdfium_path = PDFIUM_PATH.get().ok_or_else(|| {
         PrinterError::Message("PDFium chưa được khởi tạo. Hãy gọi init_pdfium() trước.".into())
     })?;
@@ -147,15 +158,32 @@ pub fn print_pdf(options: PrintOptions, pdf_path: &str) -> Result<i32> {
         return Err(PrinterError::Message("PDF không có trang nào.".into()));
     }
 
+    // Kiểm tra dải trang TRƯỚC khi mở lệnh in: trước đây dải sai vẫn tạo
+    // một job rỗng, còn dải không khớp trang nào thì "in thành công" 0 trang.
+    let selected_pages = parse_page_ranges(options.page_ranges.as_deref(), page_count)?;
+
+    if selected_pages.is_empty() {
+        return Err(PrinterError::Message(
+            "Dải trang không khớp trang nào trong PDF.".into(),
+        ));
+    }
+
     let mut printer = GdiPrinter::new(&printer_name, options.paper.as_deref(), options.duplex)?;
 
     let (dpi_x, dpi_y) = printer.dpi();
 
-    println!("Printer DPI: {} x {}", dpi_x, dpi_y);
+    // Render tối đa MAX_RENDER_DPI rồi để GDI scale lên DPI máy in.
+    // Bitmap 32bpp ở 600 DPI là ~139MB/trang A4 và spool không nén;
+    // 300 DPI là đủ cho hóa đơn (chữ + bảng) và nhẹ hơn 4 lần.
+    let render_dpi_x = dpi_x.min(MAX_RENDER_DPI);
+    let render_dpi_y = dpi_y.min(MAX_RENDER_DPI);
+
+    println!(
+        "Printer DPI: {} x {}, render DPI: {} x {}",
+        dpi_x, dpi_y, render_dpi_x, render_dpi_y
+    );
 
     printer.start_document("vaOne Print")?;
-
-    let selected_pages = parse_page_ranges(options.page_ranges.as_deref(), page_count)?;
 
     println!(
         "Selected pages: {:?}",
@@ -180,9 +208,14 @@ pub fn print_pdf(options: PrintOptions, pdf_path: &str) -> Result<i32> {
 
             println!("PDF size: {:.2} x {:.2} pt", page_width_pt, page_height_pt);
 
-            let width_px = (page_width_pt * dpi_x as f32 / 72.0).round() as i32;
+            let width_px = (page_width_pt * render_dpi_x as f32 / 72.0).round() as i32;
 
-            let height_px = (page_height_pt * dpi_y as f32 / 72.0).round() as i32;
+            let height_px = (page_height_pt * render_dpi_y as f32 / 72.0).round() as i32;
+
+            // Kích thước thật trên giấy theo DPI máy in.
+            let dest_width = (page_width_pt * dpi_x as f32 / 72.0).round() as i32;
+
+            let dest_height = (page_height_pt * dpi_y as f32 / 72.0).round() as i32;
 
             let bitmap = page
                 .render_with_config(
@@ -195,7 +228,7 @@ pub fn print_pdf(options: PrintOptions, pdf_path: &str) -> Result<i32> {
 
             printer.start_page()?;
 
-            printer.print_bitmap(&bitmap)?;
+            printer.print_bitmap_scaled(&bitmap, dest_width, dest_height)?;
 
             printer.end_page()?;
         }

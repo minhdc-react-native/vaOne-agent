@@ -176,6 +176,17 @@ export function TaxInvoiceManager() {
         refetch: getStats,
     } = useGetInvoiceStats(taxCodeSelect ?? "");
 
+    // Tổng hợp số liệu thống kê một lần cho mỗi lần stats thay đổi
+    const statCounts = useMemo(() => {
+        const counts = { pending: 0, detailFailed: 0, uploadFailed: 0 };
+        for (const item of stats?.groups ?? []) {
+            if (item.detail_status === "pending") counts.pending += item.count;
+            if (item.detail_status === "failed") counts.detailFailed += item.count;
+            if (item.upload_status === "failed") counts.uploadFailed += item.count;
+        }
+        return counts;
+    }, [stats]);
+
     const {
         data: syncDays = [],
         isLoading: syncDaysLoading,
@@ -215,6 +226,8 @@ export function TaxInvoiceManager() {
             ...current,
             [key]: value,
         }));
+        // Đổi bộ lọc thì quay về trang đầu
+        setPage(1);
     };
 
     const updateSyncConfig = <K extends keyof ISyncConfig>(
@@ -308,6 +321,7 @@ export function TaxInvoiceManager() {
         if (!confirmed) return;
         resetSyncStatus({
             ...syncConfig,
+            taxCode: taxCodeSelect ?? "",
             fromDate: filters.from_date,
             toDate: filters.to_date,
         },
@@ -350,6 +364,7 @@ export function TaxInvoiceManager() {
     const handleSelect = useCallback((account: ITaxAccount) => {
         if (account.tax_code === taxCodeSelect) return;
         setTaxCodeSelect(account.tax_code);
+        setPage(1);
     }, [taxCodeSelect])
 
     useEffect(() => {
@@ -495,25 +510,19 @@ export function TaxInvoiceManager() {
 
                             <StatCard
                                 label="Chờ lấy chi tiết"
-                                value={stats?.groups
-                                    .filter((item) => item.detail_status === "pending")
-                                    .reduce((sum, item) => sum + item.count, 0) ?? 0}
+                                value={statCounts.pending}
                                 classNumber="text-blue-600"
                             />
 
                             <StatCard
                                 label="Lỗi lấy chi tiết"
-                                value={stats?.groups
-                                    .filter((item) => item.detail_status === "failed")
-                                    .reduce((sum, item) => sum + item.count, 0) ?? 0}
+                                value={statCounts.detailFailed}
                                 classNumber="text-orange-600"
                             />
 
                             <StatCard
                                 label="Lỗi upload"
-                                value={stats?.groups
-                                    .filter((item) => item.upload_status === "failed")
-                                    .reduce((sum, item) => sum + item.count, 0) ?? 0}
+                                value={statCounts.uploadFailed}
                                 classNumber="text-orange-600"
                             />
                         </div>

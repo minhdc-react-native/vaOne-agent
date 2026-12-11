@@ -86,7 +86,11 @@ pub fn page_ready(
     let show = show.unwrap_or(true);
     let full_screen = full_screen.unwrap_or(false);
 
-    let (mut width, mut height) = window_config::get_window_size(&name).unwrap();
+    // Không unwrap: tên lạ sẽ panic trên main thread và làm sập app.
+    let Some((mut width, mut height)) = window_config::get_window_size(&name) else {
+        eprintln!("[page_ready] Không có cấu hình kích thước cho cửa sổ: {name}");
+        return;
+    };
 
     if show {
         let can_resize = matches!(name.as_str(), "report" | "historyInvoice");
@@ -134,28 +138,41 @@ pub fn page_ready(
     }
 }
 
+/// Chạy việc nặng (đĩa, SQLite, CPU) ngoài main thread.
+/// Command sync trong Tauri v2 chạy trên main thread -> treo UI và tray.
+pub(crate) async fn run_blocking<T, F>(f: F) -> Result<T, String>
+where
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+    T: Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
-pub fn captcha_train(svg: String, answer: String) -> Result<(), String> {
-    let path = get_path(DATABASE_NAME).map_err(|e| e.to_string())?;
+pub async fn captcha_train(svg: String, answer: String) -> Result<(), String> {
+    run_blocking(move || {
+        let path = get_path(DATABASE_NAME)?;
 
-    // if std::path::Path::new(path).exists() {
-    //     std::fs::remove_file(path).map_err(|e| e.to_string())?;
-    // }
+        let mut trainer = captcha_db::Trainer::load(path.clone()).map_err(|e| e.to_string())?;
 
-    let mut trainer = captcha_db::Trainer::load(path.clone()).map_err(|e| e.to_string())?;
+        trainer.train(&svg, &answer).map_err(|e| e.to_string())?;
 
-    trainer.train(&svg, &answer).map_err(|e| e.to_string())?;
+        trainer.save(path).map_err(|e| e.to_string())?;
 
-    trainer.save(path).map_err(|e| e.to_string())?;
+        invalidate_captcha_matcher();
 
-    Ok(())
+        Ok(())
+    })
+    .await
 }
 
 use captcha_db::{svg::parse_svg, Database, Matcher};
 
 #[tauri::command]
-pub fn captcha_predict(svg: String) -> Result<String, String> {
-    predict_captcha(&svg)
+pub async fn captcha_predict(svg: String) -> Result<String, String> {
+    run_blocking(move || predict_captcha(&svg)).await
 }
 
 #[tauri::command]
@@ -176,7 +193,8 @@ pub async fn open_modal_window(app: AppHandle, route: String, name: String) -> R
     let label = format!("modal_screen");
     // let route = format!("/progress-task");
 
-    let (mut width, mut height) = window_config::get_window_size(&name).unwrap();
+    let (mut width, mut height) = window_config::get_window_size(&name)
+        .ok_or_else(|| format!("Không có cấu hình kích thước cho cửa sổ: {name}"))?;
 
     // Nếu cửa sổ đã tồn tại thì hiện lại và focus.
     if let Some(window) = app.get_webview_window(&label) {
@@ -212,11 +230,36 @@ pub async fn open_modal_window(app: AppHandle, route: String, name: String) -> R
     Ok(())
 }
 
-pub fn predict_captcha(svg: &str) -> Result<String, String> {
-    let path = get_path(DATABASE_NAME).map_err(|e| e.to_string())?;
+/// Cache bộ nhận dạng captcha: trước đây mỗi lần giải đều đọc + parse
+/// file JSON từ đĩa. Bị xóa khi train để lần sau nạp lại dữ liệu mới.
+static CAPTCHA_MATCHER: std::sync::RwLock<Option<std::sync::Arc<Matcher>>> =
+    std::sync::RwLock::new(None);
+
+fn captcha_matcher() -> Result<std::sync::Arc<Matcher>, String> {
+    if let Some(m) = CAPTCHA_MATCHER
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+    {
+        return Ok(m.clone());
+    }
+
+    let path = get_path(DATABASE_NAME)?;
     let db = Database::load(path).map_err(|e| e.to_string())?;
+    let matcher = std::sync::Arc::new(Matcher::new(db));
+
+    *CAPTCHA_MATCHER.write().unwrap_or_else(|e| e.into_inner()) = Some(matcher.clone());
+
+    Ok(matcher)
+}
+
+fn invalidate_captcha_matcher() {
+    *CAPTCHA_MATCHER.write().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+pub fn predict_captcha(svg: &str) -> Result<String, String> {
     let glyphs = parse_svg(svg).map_err(|e| e.to_string())?;
-    let matcher = Matcher::new(db);
+    let matcher = captcha_matcher()?;
 
     Ok(matcher.recognize(&glyphs))
 }
@@ -236,16 +279,16 @@ fn get_path(db_name: &str) -> Result<std::path::PathBuf, String> {
 }
 
 #[tauri::command]
-pub fn get_report_template(app: AppHandle) -> Result<serde_json::Value, String> {
+pub async fn get_report_template(app: AppHandle) -> Result<serde_json::Value, String> {
     let resource_dir = app.path().resource_dir().map_err(|e| e.to_string())?;
 
     let path = resource_dir.join("resources/report-template.json");
 
-    println!("Resource directory: {:?}", resource_dir);
-
-    let content = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-
-    serde_json::from_str(&content).map_err(|e| e.to_string())
+    run_blocking(move || {
+        let content = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+        serde_json::from_str(&content).map_err(|e| e.to_string())
+    })
+    .await
 }
 
 #[tauri::command]

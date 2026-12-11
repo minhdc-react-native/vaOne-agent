@@ -54,9 +54,7 @@ export const showNotification = ({
             ${notificationIcons[type]}
         </div>
 
-        <div class="grow min-w-0 text-sm text-slate-700 pr-4 wrap-break-word">
-            ${message}
-        </div>
+        <div class="notification-message grow min-w-0 text-sm text-slate-700 pr-4 wrap-break-word"></div>
 
         <button
             class="notification-close absolute top-1.5 right-2 text-slate-400 hover:text-slate-600 text-2xl leading-none"
@@ -65,6 +63,12 @@ export const showNotification = ({
             &times;
         </button>
     `;
+
+    // Gán nội dung dạng text để tránh chèn HTML từ chuỗi lỗi backend/mạng
+    const messageEl = notification.querySelector(
+        ".notification-message"
+    ) as HTMLDivElement;
+    messageEl.textContent = message;
 
     container.appendChild(notification);
 

@@ -27,16 +27,24 @@ export const UpdatePage = () => {
 
     useEffect(() => {
         let unlisten: (() => void) | undefined;
+        let disposed = false;
 
         const setup = async () => {
-            unlisten = await listen("update-progress", (event: any) => {
+            const fn = await listen("update-progress", (event: any) => {
                 setProgress(prev => ({ ...prev, ...event.payload }));
             });
+            // Component đã unmount trước khi listen xong thì hủy ngay
+            if (disposed) {
+                fn();
+                return;
+            }
+            unlisten = fn;
         };
 
         setup();
 
         return () => {
+            disposed = true;
             unlisten?.();
         };
     }, []);

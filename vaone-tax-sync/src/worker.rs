@@ -10,10 +10,9 @@ use crate::{
     sync::{SyncObserver, TaxSyncService},
     SecretStore,
 };
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, Result};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, NaiveDateTime, Utc};
-use serde::Deserialize;
+use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, Utc};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::{
@@ -27,12 +26,6 @@ use std::{
 use tokio::sync::Notify;
 use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
-
-#[derive(Deserialize)]
-struct TimeApiResponse {
-    #[serde(rename = "dateTime")]
-    date_time: String,
-}
 
 const DEFAULT_POLL_INTERVAL_SECS: u64 = 60;
 const DEFAULT_DELAY_MS: u64 = 2 * 1000;
@@ -51,23 +44,10 @@ fn parse_invoice_types(raw: &str) -> Result<Vec<u8>> {
     Ok(types.into_iter().filter(|t| unique.insert(*t)).collect())
 }
 
+/// Ngày hiện tại theo giờ Việt Nam (UTC+7, không có giờ mùa hè).
+/// Tính cục bộ, không gọi API ngoài; giữ async/Result để tương thích với nơi gọi.
 pub async fn vietnam_today() -> Result<NaiveDate> {
-    let response: TimeApiResponse = reqwest::Client::new()
-        .get("https://timeapi.io/api/Time/current/zone")
-        .query(&[("timeZone", "Asia/Ho_Chi_Minh")])
-        .timeout(std::time::Duration::from_secs(5))
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await
-        .context("Không lấy được thời gian từ máy chủ")?;
-
-    let today = NaiveDateTime::parse_from_str(&response.date_time, "%Y-%m-%dT%H:%M:%S%.f")
-        .or_else(|_| NaiveDateTime::parse_from_str(&response.date_time, "%Y-%m-%dT%H:%M:%S"))?
-        .date();
-
-    Ok(today)
+    Ok((Utc::now() + ChronoDuration::hours(7)).date_naive())
 }
 
 async fn vietnam_yesterday() -> Result<NaiveDate> {
@@ -291,10 +271,30 @@ impl TaxSyncWorker {
                 continue;
             }
 
+            // Lỗi của một tài khoản không được dừng các tài khoản còn lại.
             let invoice_db =
-                InvoiceDatabase::open_existing(&self.invoice_db_dir, &account.tax_code)?;
+                match InvoiceDatabase::open_existing(&self.invoice_db_dir, &account.tax_code) {
+                    Ok(db) => db,
+                    Err(err) => {
+                        eprintln!(
+                            "[tax-sync] Open invoice database failed for {}: {err}",
+                            account.tax_code
+                        );
+                        continue;
+                    }
+                };
 
-            let invoices = invoice_db.get_invoices_pending_upload(&account.tax_code, BATCH_SIZE)?;
+            let invoices =
+                match invoice_db.get_invoices_pending_upload(&account.tax_code, BATCH_SIZE) {
+                    Ok(invoices) => invoices,
+                    Err(err) => {
+                        eprintln!(
+                            "[tax-sync] Get pending uploads failed for {}: {err:#}",
+                            account.tax_code
+                        );
+                        continue;
+                    }
+                };
 
             if invoices.is_empty() {
                 continue;
@@ -306,18 +306,34 @@ impl TaxSyncWorker {
                         return Ok(false);
                     }
 
-                    let type_app = TypeApp::try_from(account.type_app.as_str())?;
+                    let type_app = match TypeApp::try_from(account.type_app.as_str()) {
+                        Ok(type_app) => type_app,
+                        Err(err) => {
+                            eprintln!(
+                                "[tax-sync] Invalid type_app for {}: {err:#}",
+                                account.tax_code
+                            );
+                            continue;
+                        }
+                    };
 
-                    self.invoices_pending_upload(
-                        &invoice_db,
-                        &account.tax_code,
-                        1,
-                        &invoices,
-                        &token,
-                        &type_app,
-                        cancel.clone(),
-                    )
-                    .await?;
+                    if let Err(err) = self
+                        .invoices_pending_upload(
+                            &invoice_db,
+                            &account.tax_code,
+                            1,
+                            &invoices,
+                            &token,
+                            &type_app,
+                            cancel.clone(),
+                        )
+                        .await
+                    {
+                        eprintln!(
+                            "[tax-sync] Upload invoices failed for {}: {err:#}",
+                            account.tax_code
+                        );
+                    }
 
                     eprintln!(
                         "[tax-sync] App token ready: tax_code={}, app={}",
@@ -341,8 +357,15 @@ impl TaxSyncWorker {
                 return Ok(false);
             }
 
-            if invoice_db.has_pending_uploads(&account.tax_code)? {
-                has_pending = true;
+            match invoice_db.has_pending_uploads(&account.tax_code) {
+                Ok(true) => has_pending = true,
+                Ok(false) => {}
+                Err(err) => {
+                    eprintln!(
+                        "[tax-sync] Check pending uploads failed for {}: {err:#}",
+                        account.tax_code
+                    );
+                }
             }
         }
 
@@ -428,8 +451,18 @@ impl TaxSyncWorker {
                 return Ok(false);
             }
 
+            // Lỗi của một tài khoản không được dừng các tài khoản còn lại.
             let invoice_db =
-                InvoiceDatabase::open_existing(&self.invoice_db_dir, &account.tax_code)?;
+                match InvoiceDatabase::open_existing(&self.invoice_db_dir, &account.tax_code) {
+                    Ok(db) => db,
+                    Err(err) => {
+                        eprintln!(
+                            "[tax-sync] Open invoice database failed for {}: {err}",
+                            account.tax_code
+                        );
+                        continue;
+                    }
+                };
 
             // Mọi thao tác hóa đơn của tài khoản này dùng invoice_db.
             if let Err(error) = self
@@ -451,8 +484,15 @@ impl TaxSyncWorker {
                 return Ok(false);
             }
 
-            if invoice_db.has_pending_updates(&account.tax_code)? {
-                has_pending = true;
+            match invoice_db.has_pending_updates(&account.tax_code) {
+                Ok(true) => has_pending = true,
+                Ok(false) => {}
+                Err(err) => {
+                    eprintln!(
+                        "[tax-sync] Check pending updates failed for {}: {err:#}",
+                        account.tax_code
+                    );
+                }
             }
         }
 
@@ -612,7 +652,7 @@ impl TaxSyncWorker {
 
     /// Tạo các bản ghi ngày từ start_date đến hôm nay.
     ///
-    /// ON CONFLICT DO NOTHING trong ensure_sync_day giúp giữ nguyên
+    /// ON CONFLICT DO NOTHING trong ensure_sync_days giúp giữ nguyên
     /// trạng thái của các ngày đã được xử lý trước đó.
     async fn seed_days(
         &self,
@@ -630,13 +670,10 @@ impl TaxSyncWorker {
         }
 
         let mut date = start;
+        let mut dates = Vec::new();
 
         loop {
-            let date_string = date.format("%Y-%m-%d").to_string();
-
-            for invoice_type in invoice_types {
-                invoice_db.ensure_sync_day(&account.tax_code, *invoice_type, &date_string)?;
-            }
+            dates.push(date.format("%Y-%m-%d").to_string());
 
             if date >= today {
                 break;
@@ -646,6 +683,9 @@ impl TaxSyncWorker {
                 .succ_opt()
                 .ok_or_else(|| anyhow!("Không thể tăng ngày đồng bộ"))?;
         }
+
+        // Ghi toàn bộ ngày trong một transaction thay vì mở kết nối cho từng ngày.
+        invoice_db.ensure_sync_days(&account.tax_code, invoice_types, &dates)?;
 
         Ok(())
     }

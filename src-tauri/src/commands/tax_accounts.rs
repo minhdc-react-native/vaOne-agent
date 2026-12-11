@@ -9,7 +9,7 @@ use vaone_tax_sync::{
     secret_store::SecretStore,
 };
 
-use crate::{commands::system::predict_captcha, services::worker_manage::TaxSyncWorkerManager};
+use crate::{commands::system::{predict_captcha, run_blocking}, services::worker_manage::TaxSyncWorkerManager};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -22,37 +22,44 @@ pub struct CheckTaxLoginInput {
 }
 
 #[tauri::command]
-pub fn get_tax_accounts(
+pub async fn get_tax_accounts(
     db: State<'_, Database>,
 ) -> Result<Vec<vaone_tax_sync::models::TaxAccount>, String> {
-    db.get_tax_accounts().map_err(|e| e.to_string())
+    let db = db.inner().clone();
+    run_blocking(move || db.get_tax_accounts().map_err(|e| e.to_string())).await
 }
 
 #[tauri::command]
-pub fn create_tax_account(
+pub async fn create_tax_account(
     input: TaxAccountInput,
     db: tauri::State<'_, Database>,
     invoice_manager: tauri::State<'_, InvoiceDatabaseManager>,
 ) -> std::result::Result<TaxAccount, String> {
-    let tax_code = input.tax_code.trim().to_string();
+    let db = db.inner().clone();
+    let invoice_manager = invoice_manager.inner().clone();
 
-    // Tạo database hóa đơn trước.
-    invoice_manager
-        .initialize_tax_code(&tax_code)
-        .map_err(|e| e.to_string())?;
+    run_blocking(move || {
+        let tax_code = input.tax_code.trim().to_string();
 
-    // Sau đó tạo tài khoản trên database chính.
-    match db.create_tax_account(&input) {
-        Ok(account) => Ok(account),
-        Err(error) => {
-            // Có thể dọn file vừa tạo nếu việc tạo tài khoản thất bại.
-            if let Err(cleanup_error) = invoice_manager.delete_tax_code(&tax_code) {
-                eprintln!("[tax-sync] Không thể dọn database hóa đơn: {cleanup_error}");
+        // Tạo database hóa đơn trước.
+        invoice_manager
+            .initialize_tax_code(&tax_code)
+            .map_err(|e| e.to_string())?;
+
+        // Sau đó tạo tài khoản trên database chính.
+        match db.create_tax_account(&input) {
+            Ok(account) => Ok(account),
+            Err(error) => {
+                // Có thể dọn file vừa tạo nếu việc tạo tài khoản thất bại.
+                if let Err(cleanup_error) = invoice_manager.delete_tax_code(&tax_code) {
+                    eprintln!("[tax-sync] Không thể dọn database hóa đơn: {cleanup_error}");
+                }
+
+                Err(error.to_string())
             }
-
-            Err(error.to_string())
         }
-    }
+    })
+    .await
 }
 
 #[tauri::command]
@@ -129,25 +136,31 @@ async fn app_logout(account: TaxAccount, db: Database) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn delete_tax_account(
+pub async fn delete_tax_account(
     db: State<'_, Database>,
     invoice_manager: State<'_, InvoiceDatabaseManager>,
     tax_code: String,
 ) -> Result<(), String> {
-    // 1. Xóa tài khoản trong database chính.
-    db.delete_tax_account(&tax_code)
-        .map_err(|e| e.to_string())?;
+    let db = db.inner().clone();
+    let invoice_manager = invoice_manager.inner().clone();
 
-    // 2. Xóa database hóa đơn riêng của mã số thuế.
-    invoice_manager.delete_tax_code(&tax_code).map_err(|e| {
-        eprintln!(
-            "[tax-sync] Đã xóa tài khoản {}, nhưng không xóa được database hóa đơn: {}",
-            tax_code, e
-        );
-        e.to_string()
-    })?;
+    run_blocking(move || {
+        // 1. Xóa tài khoản trong database chính.
+        db.delete_tax_account(&tax_code)
+            .map_err(|e| e.to_string())?;
 
-    Ok(())
+        // 2. Xóa database hóa đơn riêng của mã số thuế.
+        invoice_manager.delete_tax_code(&tax_code).map_err(|e| {
+            eprintln!(
+                "[tax-sync] Đã xóa tài khoản {}, nhưng không xóa được database hóa đơn: {}",
+                tax_code, e
+            );
+            e.to_string()
+        })?;
+
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]

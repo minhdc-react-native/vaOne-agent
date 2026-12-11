@@ -33,7 +33,15 @@ pub async fn handle_socket(socket: WebSocket, state: WsState) {
         }
     });
 
-    let _ = tokio::join!(send_task, recv_task);
+    // Một bên kết thúc thì hủy bên còn lại. Trước đây dùng join!: client đóng
+    // kết nối nhưng send_task vẫn sống tới lần broadcast kế tiếp.
+    // Hủy send_task sẽ drop rx -> tx trong danh sách client gửi lỗi và bị loại.
+    let mut send_task = send_task;
+    let mut recv_task = recv_task;
+    tokio::select! {
+        _ = &mut send_task => recv_task.abort(),
+        _ = &mut recv_task => send_task.abort(),
+    }
 
     println!("WebSocket disconnected");
 }

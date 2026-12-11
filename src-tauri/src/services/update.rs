@@ -125,8 +125,8 @@ pub fn check_update_on_startup(app: AppHandle, silent: Option<bool>) {
 
 fn emit_progress(progress: serde_json::Value) {
     if let Some(app) = APP_HANDLE.get() {
+        // Không sleep ở đây: hàm được gọi cho từng chunk tải về, trong async.
         let _ = app.emit("update-progress", progress);
-        std::thread::sleep(std::time::Duration::from_millis(50));
     }
 }
 
@@ -144,7 +144,9 @@ pub async fn update_and_restart(app: AppHandle, current_version: String) -> anyh
             window.location.hash = "/update";
             "#,
         );
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        // Chờ trang /update (lazy-load) mount và đăng ký listener.
+        // Dùng tokio sleep để không chặn thread của runtime.
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     }
     println!("Downloading version {}", update.version);
 
@@ -154,11 +156,22 @@ pub async fn update_and_restart(app: AppHandle, current_version: String) -> anyh
     }));
 
     let mut downloaded = 0;
+    let mut last_percent: Option<u64> = None;
 
     let bytes = update
         .download(
             |chunk_length, content_length| {
                 downloaded += chunk_length;
+
+                // Chunk chỉ vài KB: chỉ emit khi % thay đổi (tối đa ~100 event).
+                let percent = content_length
+                    .filter(|t| *t > 0)
+                    .map(|t| (downloaded as u64).saturating_mul(100) / t)
+                    .unwrap_or((downloaded / (512 * 1024)) as u64);
+                if last_percent == Some(percent) {
+                    return;
+                }
+                last_percent = Some(percent);
 
                 let downloaded_mb = ((downloaded as f64 / 1024.0 / 1024.0) * 100.0).round() / 100.0;
 
@@ -172,7 +185,6 @@ pub async fn update_and_restart(app: AppHandle, current_version: String) -> anyh
                     "total": total_mb,
                 }));
 
-                println!("Downloaded {} / {:?}", downloaded_mb, total_mb);
             },
             || {
                 println!("Download completed.");

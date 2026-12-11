@@ -530,7 +530,7 @@ export default function TaxAccountManager({ isRunning }: ITaxAccountManager) {
     });
 
     const saveScrollPosition = () => {
-        const container = containerRef.current?.parentElement;
+        const container = containerRef.current;
         if (!container) return;
 
         sessionStorage.setItem(
@@ -540,7 +540,7 @@ export default function TaxAccountManager({ isRunning }: ITaxAccountManager) {
     };
 
     useLayoutEffect(() => {
-        const container = containerRef.current?.parentElement;
+        const container = containerRef.current;
         if (!container) return;
 
         const savedPosition = sessionStorage.getItem(
@@ -857,8 +857,8 @@ export default function TaxAccountManager({ isRunning }: ITaxAccountManager) {
                             }
                         />
                     </div>
-                    <div className="min-h-0 flex-1 overflow-y-auto p-3 bg-gray-100">
-                        {visibleData.length === 0 ? (
+                    <div className="min-h-0 flex-1 overflow-y-auto p-3 bg-gray-100" ref={containerRef}>
+                        {filteredAccounts.length === 0 ? (
                             <div className="flex h-full min-h-48 flex-col
                                 items-center justify-center gap-3 text-center">
                                 <div className="flex size-12 items-center
@@ -892,7 +892,7 @@ export default function TaxAccountManager({ isRunning }: ITaxAccountManager) {
                                 )}
                             </div>
                         ) : (
-                            <div className="space-y-2" ref={containerRef}>
+                            <div className="space-y-2">
                                 <div style={{ height: offsetTop }} />
                                 {visibleData.map((account, index) => {
                                     const selected =
@@ -915,7 +915,7 @@ export default function TaxAccountManager({ isRunning }: ITaxAccountManager) {
                                                         ? "bg-[#e11c2a]/10 text-[#e11c2a]"
                                                         : "bg-muted text-muted-foreground"
                                                     }`}>
-                                                    <span className="text-xs">{index + 1}</span>
+                                                    <span className="text-xs">{startIndex + index + 1}</span>
                                                     <Building2 size={18} />
                                                 </div>
                                                 <div className="min-w-0 flex-1">

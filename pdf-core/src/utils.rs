@@ -8,7 +8,6 @@ use printpdf::{
 };
 use regex::Regex;
 use serde_json::Value;
-use ttf_parser::Face;
 
 pub struct Unit;
 
@@ -103,9 +102,11 @@ pub fn bind_content(template: &str, data: &Value) -> String {
             .unwrap_or_default();
     }
 
-    let re = Regex::new(r"\{([^{}]+)\}").unwrap();
+    // Regex biên dịch một lần thay vì mỗi lần gọi.
+    static RE_PLACEHOLDER: once_cell::sync::Lazy<Regex> =
+        once_cell::sync::Lazy::new(|| Regex::new(r"\{([^{}]+)\}").unwrap());
 
-    re.replace_all(template, |caps: &regex::Captures| {
+    RE_PLACEHOLDER.replace_all(template, |caps: &regex::Captures| {
         resolve_value(data, &caps[1])
             .map(|v| match v {
                 Value::String(s) => s,
@@ -319,12 +320,12 @@ pub fn draw_watermark(
 
     let font_size = base_font_size * target_width / base_width;
 
-    let face = match Face::parse(fonts.bold.bytes, 0) {
-        Ok(face) => face,
-        Err(_) => return,
+    let face = match fonts.bold.face() {
+        Some(face) => face,
+        None => return,
     };
 
-    let (text_width, min_y, max_y) = TextLayout::measure_text_bbox(&face, text, font_size);
+    let (text_width, min_y, max_y) = TextLayout::measure_text_bbox(face, text, font_size);
 
     let angle = 54.0_f32.to_radians();
 

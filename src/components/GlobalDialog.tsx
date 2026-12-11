@@ -43,6 +43,7 @@ export function GlobalDialog() {
     function closeDialog(id: string, result: boolean) {
         const resolve = listeners.get(id);
         listeners.delete(id);
+        contents.delete(id);
         resolve?.(result);
         setCurrent(null);
     }

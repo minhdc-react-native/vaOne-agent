@@ -154,9 +154,11 @@ impl Evaluator {
         };
 
         // remove return ... ;
-        let re_return = Regex::new(r"^return\s+").unwrap();
+        // Regex biên dịch một lần thay vì mỗi lần gọi.
+        static RE_RETURN: once_cell::sync::Lazy<Regex> =
+            once_cell::sync::Lazy::new(|| Regex::new(r"^return\s+").unwrap());
 
-        let expression = re_return
+        let expression = RE_RETURN
             .replace(&expression, "")
             .replace(';', "")
             .trim()

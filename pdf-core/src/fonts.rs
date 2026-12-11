@@ -10,6 +10,46 @@ pub struct PdfFont {
     pub bytes: &'static [u8],
 }
 
+/// Cache `ttf_parser::Face` theo địa chỉ bytes font (font nhúng là `&'static`).
+///
+/// Trước đây mỗi lần đo chữ đều gọi `Face::parse` (parse lại bảng font và
+/// copy struct Face rất lớn) - chiếm ~20% CPU khi render. Số font là cố định
+/// (4 font nhúng) nên các Face được leak có kích thước bị chặn.
+static FACE_CACHE: std::sync::RwLock<Vec<(usize, &'static ttf_parser::Face<'static>)>> =
+    std::sync::RwLock::new(Vec::new());
+
+impl PdfFont {
+    /// Face đã parse sẵn của font này; `None` nếu bytes không phải font hợp lệ.
+    pub fn face(&self) -> Option<&'static ttf_parser::Face<'static>> {
+        cached_face(self.bytes)
+    }
+}
+
+pub fn cached_face(bytes: &'static [u8]) -> Option<&'static ttf_parser::Face<'static>> {
+    let key = bytes.as_ptr() as usize;
+
+    if let Some((_, face)) = FACE_CACHE
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(k, _)| *k == key)
+    {
+        return Some(*face);
+    }
+
+    let mut cache = FACE_CACHE.write().unwrap_or_else(|e| e.into_inner());
+    // Thread khác có thể vừa thêm trong lúc chờ lock ghi.
+    if let Some((_, face)) = cache.iter().find(|(k, _)| *k == key) {
+        return Some(*face);
+    }
+
+    let face: &'static ttf_parser::Face<'static> =
+        Box::leak(Box::new(ttf_parser::Face::parse(bytes, 0).ok()?));
+    cache.push((key, face));
+
+    Some(face)
+}
+
 #[derive(Clone)]
 pub struct PdfFonts {
     pub regular: PdfFont,

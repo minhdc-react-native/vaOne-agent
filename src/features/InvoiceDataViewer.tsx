@@ -7,8 +7,14 @@ import {
     CodeXml,
     File,
 } from "lucide-react";
-import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
+// Dùng bản PrismLight và chỉ đăng ký JSON/XML. Bản `Prism` đầy đủ kéo ~300 ngôn ngữ (~580KB).
+import { PrismLight as SyntaxHighlighter } from "react-syntax-highlighter";
+import json from "react-syntax-highlighter/dist/esm/languages/prism/json";
+import markup from "react-syntax-highlighter/dist/esm/languages/prism/markup";
 import { oneLight } from "react-syntax-highlighter/dist/esm/styles/prism";
+
+SyntaxHighlighter.registerLanguage("json", json);
+SyntaxHighlighter.registerLanguage("xml", markup);
 import { ISyncInvoice, syncInvoiceService } from "../service/syncInvoicesService";
 import { InvoicePreview } from "./InvoicePreview";
 import clsx from "clsx";
@@ -140,17 +146,25 @@ export function InvoiceDataViewer({
 
     useEffect(() => {
         let unlisten: (() => void) | undefined;
+        let disposed = false;
 
         const setup = async () => {
-            unlisten = await listen("pdf-progress", (event: any) => {
+            const fn = await listen("pdf-progress", (event: any) => {
                 setProgress(prev => ({ ...prev, ...event.payload }));
             });
+            // Component đã unmount trước khi listen xong thì hủy ngay
+            if (disposed) {
+                fn();
+                return;
+            }
+            unlisten = fn;
             await handleGenerate();
         };
 
         setup();
 
         return () => {
+            disposed = true;
             unlisten?.();
         };
     }, []);

@@ -154,11 +154,9 @@ impl InvoiceDatabase {
         conn.busy_timeout(std::time::Duration::from_secs(10))
             .map_err(db_error)?;
 
-        conn.execute_batch(
-            "PRAGMA foreign_keys = ON;
-             PRAGMA journal_mode = WAL;",
-        )
-        .map_err(db_error)?;
+        // journal_mode = WAL được lưu trong file DB nên chỉ cần đặt một lần trong initialize().
+        conn.execute_batch("PRAGMA foreign_keys = ON;")
+            .map_err(db_error)?;
 
         Ok(conn)
     }
@@ -166,6 +164,10 @@ impl InvoiceDatabase {
     /// Tạo các bảng và index cần thiết cho database của mã số thuế này.
     pub fn initialize(&self) -> Result<()> {
         let conn = self.connect()?;
+
+        // WAL là thiết lập bền vững trong file DB, chỉ cần đặt khi khởi tạo.
+        conn.execute_batch("PRAGMA journal_mode = WAL;")
+            .map_err(db_error)?;
 
         conn.execute_batch(
             r#"
@@ -316,6 +318,44 @@ impl InvoiceDatabase {
             params![tax_code, invoice_type, sync_date],
         )
         .map_err(db_error)?;
+        Ok(())
+    }
+
+    /// Tạo hàng loạt các ngày cần đồng bộ (date × invoice_type) trong MỘT transaction.
+    /// Cùng ngữ nghĩa ON CONFLICT DO NOTHING như ensure_sync_day.
+    pub fn ensure_sync_days(
+        &self,
+        tax_code: &str,
+        invoice_types: &[u8],
+        sync_dates: &[String],
+    ) -> Result<()> {
+        self.check_tax_code(tax_code)?;
+        for invoice_type in invoice_types {
+            validate_invoice_type(*invoice_type)?;
+        }
+        for sync_date in sync_dates {
+            validate_date(sync_date)?;
+        }
+
+        let mut conn = self.connect()?;
+        let tx = conn.transaction().map_err(db_error)?;
+        {
+            let mut stmt = tx
+                .prepare(
+                    "INSERT INTO sync_days (tax_code, invoice_type, sync_date)
+                     VALUES (?1, ?2, ?3)
+                     ON CONFLICT(tax_code, invoice_type, sync_date) DO NOTHING",
+                )
+                .map_err(db_error)?;
+
+            for sync_date in sync_dates {
+                for invoice_type in invoice_types {
+                    stmt.execute(params![tax_code, invoice_type, sync_date])
+                        .map_err(db_error)?;
+                }
+            }
+        }
+        tx.commit().map_err(db_error)?;
         Ok(())
     }
 
@@ -661,16 +701,26 @@ impl InvoiceDatabase {
     ) -> Result<()> {
         self.check_tax_code(tax_code)?;
         let conn = self.connect()?;
-        conn.execute(
-            "UPDATE sync_invoices
+        let affected = conn
+            .execute(
+                "UPDATE sync_invoices
              SET upload_status = 'completed',
                  upload_error = NULL,
                  updated_at = CURRENT_TIMESTAMP
              WHERE tax_code = ?1 AND invoice_type = ?2 AND invoice_key = ?3
                AND detail_status = 'completed' AND xml_data IS NOT NULL",
-            params![tax_code, invoice_type, invoice_key],
-        )
-        .map_err(db_error)?;
+                params![tax_code, invoice_type, invoice_key],
+            )
+            .map_err(db_error)?;
+
+        // Không cập nhật được dòng nào (vd: hóa đơn chưa có XML) thì báo lỗi,
+        // tránh việc caller đếm là đã upload trong khi trạng thái DB không đổi.
+        if affected == 0 {
+            return Err(TaxSyncError::Database(format!(
+                "Không cập nhật được trạng thái upload (không có dòng phù hợp hoặc thiếu XML): invoice_key={invoice_key}"
+            )));
+        }
+
         Ok(())
     }
 

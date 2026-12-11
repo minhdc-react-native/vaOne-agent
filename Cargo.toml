@@ -15,3 +15,10 @@ serde_json = "1"
 anyhow = "1"
 thiserror = "2"
 chrono = "0.4"
+
+# Tối ưu bản release: binary nhỏ hơn, chạy nhanh hơn (build lâu hơn).
+# Không dùng panic = "abort": một task tokio panic sẽ làm sập cả app.
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

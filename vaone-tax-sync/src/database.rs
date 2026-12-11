@@ -33,13 +33,9 @@ impl Database {
         conn.busy_timeout(std::time::Duration::from_secs(10))
             .map_err(|e| TaxSyncError::Database(e.to_string()))?;
 
-        conn.execute_batch(
-            "
-            PRAGMA foreign_keys = ON;
-            PRAGMA journal_mode = WAL;
-            ",
-        )
-        .map_err(|e| TaxSyncError::Database(e.to_string()))?;
+        // journal_mode = WAL được lưu trong file DB nên chỉ cần đặt một lần trong initialize().
+        conn.execute_batch("PRAGMA foreign_keys = ON;")
+            .map_err(|e| TaxSyncError::Database(e.to_string()))?;
 
         Ok(conn)
     }
@@ -47,6 +43,10 @@ impl Database {
     /// Chỉ khởi tạo các bảng thuộc database điều phối.
     fn initialize(&self) -> Result<()> {
         let conn = self.connect()?;
+
+        // WAL là thiết lập bền vững trong file DB, chỉ cần đặt khi khởi tạo.
+        conn.execute_batch("PRAGMA journal_mode = WAL;")
+            .map_err(|e| TaxSyncError::Database(e.to_string()))?;
 
         conn.execute_batch(
             "

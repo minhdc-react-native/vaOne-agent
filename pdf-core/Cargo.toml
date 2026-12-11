@@ -20,3 +20,7 @@ regex = "1"
 once_cell = "1"
 num-format = "0.4"
 base64 = "0.22"
+# Cùng version/feature với lopdf mà printpdf dùng (không build thêm bản khác).
+# printpdf 0.8.2 không nén stream (doc.compress() bị comment) nên tự nén ở đây.
+lopdf = { version = "0.35.0", default-features = false, features = ["nom_parser", "rayon"] }
+flate2 = "1"

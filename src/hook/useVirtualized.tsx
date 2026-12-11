@@ -16,18 +16,26 @@ export function useVirtualized<T>({
     const [scrollTop, setScrollTop] = useState(0);
     const [containerHeight, setContainerHeight] = useState(0);
 
-    // theo dõi scroll
+    // theo dõi scroll và kích thước khung cuộn (đo lại khi ref/dữ liệu sẵn sàng)
+    const hasData = data.length > 0;
     useEffect(() => {
         const el = containerRef.current;
         if (!el) return;
 
         const onScroll = () => setScrollTop(el.scrollTop);
+        const onResize = () => setContainerHeight(el.clientHeight);
 
-        setContainerHeight(el.clientHeight);
+        setScrollTop(el.scrollTop);
+        onResize();
         el.addEventListener("scroll", onScroll);
+        const observer = new ResizeObserver(onResize);
+        observer.observe(el);
 
-        return () => el.removeEventListener("scroll", onScroll);
-    }, [containerRef]);
+        return () => {
+            el.removeEventListener("scroll", onScroll);
+            observer.disconnect();
+        };
+    }, [containerRef, hasData]);
 
     const total = data.length;
 

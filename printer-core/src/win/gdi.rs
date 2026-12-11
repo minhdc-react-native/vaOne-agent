@@ -36,6 +36,8 @@ unsafe extern "system" {
     fn EndPage(hdc: HDC) -> i32;
 
     fn EndDoc(hdc: HDC) -> i32;
+
+    fn AbortDoc(hdc: HDC) -> i32;
 }
 
 fn to_wide(value: &str) -> Vec<u16> {
@@ -223,7 +225,14 @@ impl GdiPrinter {
         }
     }
 
-    pub fn print_bitmap(&mut self, bitmap: &PdfBitmap) -> Result<()> {
+    /// In bitmap, để GDI scale lên kích thước đích (theo DPI máy in).
+    /// Cho phép render ở DPI thấp hơn DPI máy in để giảm bộ nhớ và spool.
+    pub fn print_bitmap_scaled(
+        &mut self,
+        bitmap: &PdfBitmap,
+        dest_width: i32,
+        dest_height: i32,
+    ) -> Result<()> {
         if !self.page_started {
             return Err(PrinterError::Message("Chưa bắt đầu trang in.".into()));
         }
@@ -305,8 +314,7 @@ impl GdiPrinter {
              * => destination vẫn là 1748 x 2480.
              */
 
-            let dest_width = width;
-            let dest_height = height;
+            // Kích thước đích do caller truyền vào (theo DPI máy in).
 
             /*
              * Tính vị trí theo physical paper.
@@ -442,17 +450,17 @@ impl Drop for GdiPrinter {
     fn drop(&mut self) {
         unsafe {
             /*
-             * Nếu có lỗi giữa chừng, cố gắng đóng page/doc
-             * để không giữ printer DC ở trạng thái dang dở.
+             * Drop mà document vẫn đang mở nghĩa là có lỗi giữa chừng
+             * (đường thành công đã gọi end_document()).
+             *
+             * Dùng AbortDoc để HỦY lệnh in. Trước đây gọi EndPage/EndDoc nên
+             * các trang đã render vẫn được in ra: người dùng in lại sẽ bị
+             * trùng hóa đơn.
              */
-            if self.page_started {
-                let _ = EndPage(self.hdc);
-                self.page_started = false;
-            }
-
             if self.document_started {
-                let _ = EndDoc(self.hdc);
+                let _ = AbortDoc(self.hdc);
                 self.document_started = false;
+                self.page_started = false;
             }
 
             DeleteDC(self.hdc);

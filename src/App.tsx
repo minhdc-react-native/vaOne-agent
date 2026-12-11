@@ -1,27 +1,44 @@
 import { Routes, Route, useNavigate } from "react-router-dom";
-import SettingsPage from "./pages/Settings";
-import { useCallback, useEffect } from "react";
+import { lazy, Suspense, useEffect, useRef } from "react";
 import { emit, listen } from "@tauri-apps/api/event";
-import { GetInvoices } from "./pages/GetInvoices";
-import LoginPage from "./pages/LoginPage";
 import { BlankPage } from "./pages/BlankPage";
-import { PreviewReport } from "./pages/PreviewReport";
-import QuitPage from "./pages/QuitPage";
-import { UpdatePage } from "./pages/Update";
 import {
   enable,
   isEnabled,
 } from "@tauri-apps/plugin-autostart";
 import { useAppStore } from "./stores/app.store";
 import { invoke } from "@tauri-apps/api/core";
-import { TaxConfig } from "./pages/TaxConfig";
-import { TaxInvoiceManager } from "./features/TaxInvoiceManager";
-import ProgressTask from "./pages/ProgressTask";
+
+// Lúc khởi động chỉ cần route "/blank". Các page còn lại được lazy-load
+// (tách chunk riêng) để bundle khởi động nhỏ, React mount nhanh và
+// phát "main-ready" sớm hơn, nhờ đó splash đóng sớm hơn.
+const SettingsPage = lazy(() => import("./pages/Settings"));
+const LoginPage = lazy(() => import("./pages/LoginPage"));
+const QuitPage = lazy(() => import("./pages/QuitPage"));
+const ProgressTask = lazy(() => import("./pages/ProgressTask"));
+const GetInvoices = lazy(() =>
+  import("./pages/GetInvoices").then(m => ({ default: m.GetInvoices })),
+);
+const PreviewReport = lazy(() =>
+  import("./pages/PreviewReport").then(m => ({ default: m.PreviewReport })),
+);
+const UpdatePage = lazy(() =>
+  import("./pages/Update").then(m => ({ default: m.UpdatePage })),
+);
+const TaxConfig = lazy(() =>
+  import("./pages/TaxConfig").then(m => ({ default: m.TaxConfig })),
+);
+const TaxInvoiceManager = lazy(() =>
+  import("./features/TaxInvoiceManager").then(m => ({ default: m.TaxInvoiceManager })),
+);
 
 function App() {
   const navigate = useNavigate();
   const setOpenOverlay = useAppStore(store => store.setOpenOverlay);
   const setSyncProgress = useAppStore(store => store.setSyncProgress);
+  // Giữ navigate trong ref để không phải đăng ký lại listener mỗi lần đổi route
+  const navigateRef = useRef(navigate);
+  navigateRef.current = navigate;
 
 
   useEffect(() => {
@@ -31,6 +48,7 @@ function App() {
 
   useEffect(() => {
     let unlisteners: (() => void)[] = [];
+    let disposed = false;
 
     const setupListeners = async () => {
       const listeners = await Promise.all([
@@ -40,7 +58,7 @@ function App() {
             data: any;
           };
 
-          navigate(route, { state: data });
+          navigateRef.current(route, { state: data });
         }),
 
         listen("modal_closed", () => {
@@ -52,20 +70,25 @@ function App() {
           total: number;
           item: any;
         }>("sync-progress", (event) => {
-          console.log(event.payload);
           setSyncProgress(event.payload);
         }),
       ]);
 
+      // Effect đã cleanup trước khi listen xong thì hủy ngay
+      if (disposed) {
+        listeners.forEach(unlisten => unlisten());
+        return;
+      }
       unlisteners = listeners;
     };
 
     setupListeners();
 
     return () => {
+      disposed = true;
       unlisteners.forEach(unlisten => unlisten());
     };
-  }, [navigate, setOpenOverlay, setSyncProgress]);
+  }, [setOpenOverlay, setSyncProgress]);
 
   // useUpdater();
   const autostartInitialized = useAppStore(store => store.autostartInitialized);
@@ -100,18 +123,20 @@ function App() {
     <>
       <StartupRedirect />
 
-      <Routes>
-        <Route path="/blank" element={<BlankPage />} />
-        <Route path="/report" element={<PreviewReport />} />
-        <Route path="/settings" element={<SettingsPage />} />
-        <Route path="/tax-config/:taxCode?" element={<TaxConfig />} />
-        <Route path="/history-invoice/:taxCode" element={<TaxInvoiceManager />} />
-        <Route path="/login" element={<LoginPage />} />
-        <Route path="/get-invoices" element={<GetInvoices />} />
-        <Route path="/progress-task" element={<ProgressTask />} />
-        <Route path="/update" element={<UpdatePage />} />
-        <Route path="/quit" element={<QuitPage />} />
-      </Routes>
+      <Suspense fallback={null}>
+        <Routes>
+          <Route path="/blank" element={<BlankPage />} />
+          <Route path="/report" element={<PreviewReport />} />
+          <Route path="/settings" element={<SettingsPage />} />
+          <Route path="/tax-config/:taxCode?" element={<TaxConfig />} />
+          <Route path="/history-invoice/:taxCode" element={<TaxInvoiceManager />} />
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="/get-invoices" element={<GetInvoices />} />
+          <Route path="/progress-task" element={<ProgressTask />} />
+          <Route path="/update" element={<UpdatePage />} />
+          <Route path="/quit" element={<QuitPage />} />
+        </Routes>
+      </Suspense>
     </>
   );
 }

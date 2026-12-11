@@ -4,7 +4,7 @@ use vaone_tax_sync::models::{InvoiceTask, TaskProgress, TaskStatus, TaxAccount};
 use vaone_tax_sync::sync::SyncObserver;
 use vaone_tax_sync::worker::CaptchaSolver;
 
-use crate::commands::system::captcha_predict;
+use crate::commands::system::predict_captcha;
 use crate::services::progress_store::ProgressStore;
 use crate::state::APP_HANDLE;
 use crate::utils::notification::{show, NotificationType};
@@ -14,7 +14,8 @@ pub struct LocalCaptchaSolver;
 
 impl CaptchaSolver for LocalCaptchaSolver {
     fn solve(&self, svg: &str) -> Result<String, String> {
-        captcha_predict(svg.to_string())
+        // Bộ nhận dạng đã được cache, nên lời gọi đồng bộ ở đây chỉ còn phần tính toán.
+        predict_captcha(svg)
     }
 }
 pub struct ConsoleSyncObserver;

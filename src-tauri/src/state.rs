@@ -30,10 +30,14 @@ pub fn get_cookie_jar() -> &'static Arc<Jar> {
 
 pub fn get_client() -> &'static Client {
     HTTP_CLIENT.get_or_init(|| {
+        // Có timeout để server treo không làm treo cả tiến trình đồng bộ.
+        // read_timeout tính theo từng lần đọc nên không ảnh hưởng tải file lớn.
         Client::builder()
             .cookie_provider(get_cookie_jar().clone())
+            .connect_timeout(std::time::Duration::from_secs(15))
+            .read_timeout(std::time::Duration::from_secs(120))
             .build()
-            .unwrap()
+            .expect("Không tạo được HTTP client")
     })
 }
 

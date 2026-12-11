@@ -8,6 +8,9 @@ import {
 
 export const TAX_ACCOUNTS_QUERY_KEY = ["taxAccounts"] as const;
 
+// Mảng rỗng cố định để tránh tạo tham chiếu mới mỗi lần render
+const EMPTY_ACCOUNTS: ITaxAccount[] = [];
+
 const getErrorMessage = (err: unknown): string =>
     err instanceof Error ? err.message : String(err);
 
@@ -91,7 +94,7 @@ export function useTaxAccounts() {
         deleteMutation.error;
 
     return {
-        accounts: accountsQuery.data ?? [],
+        accounts: accountsQuery.data ?? EMPTY_ACCOUNTS,
         saving:
             createMutation.isPending ||
             updateMutation.isPending ||
