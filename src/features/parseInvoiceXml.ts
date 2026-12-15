@@ -269,7 +269,7 @@ export function getInvoiceItemDecimals(
     const result: IItemDecimals = {
         displayZero: "",
         thousandSeparator: " ",
-        decimalSeparator: ".",
+        decimalSeparator: ",",
         localCurrencyDecimalPlaces: 0,
         foreignCurrencyDecimalPlaces: 0,
         localUnitPriceDecimalPlaces: 0,
@@ -323,7 +323,7 @@ function countDecimals(
     const [mantissa, exponent] = num.toExponential().split("e");
     const fractionLength = mantissa.split(".")[1]?.length ?? 0;
 
-    return Math.min(Math.max(0, fractionLength - Number(exponent)), 4);
+    return Math.max(0, fractionLength - Number(exponent));
 }
 
 function parseTaxItems(
