@@ -45,6 +45,15 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|_, _, _| {
             println!("Application is already running.");
         }))
+        // Splash được tạo ẩn (tauri.conf.json: visible=false) và chỉ hiện khi
+        // splash.html đã load xong (kể cả logo), tránh nháy màn hình trắng.
+        .on_page_load(|webview, payload| {
+            if webview.label() == "splash"
+                && matches!(payload.event(), tauri::webview::PageLoadEvent::Finished)
+            {
+                show_splash(webview.app_handle(), "page-load");
+            }
+        })
         // INIT APP
         .setup(|app| {
             #[cfg(target_os = "windows")]
@@ -118,6 +127,14 @@ pub fn run() {
             let ready_handle = app.handle().clone();
             app.handle().once("main-ready", move |_| {
                 finish_startup(&ready_handle, "main-ready");
+            });
+
+            // Dự phòng: nếu event page-load của splash không tới (hoặc tới chậm)
+            // thì vẫn hiện splash sau SPLASH_SHOW_FALLBACK.
+            let splash_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(SPLASH_SHOW_FALLBACK).await;
+                show_splash(&splash_handle, "fallback");
             });
 
             // Dự phòng: frontend lỗi hoặc mount chậm thì vẫn đóng splash sau timeout.
@@ -286,6 +303,52 @@ pub fn run() {
 /// Thời gian tối đa giữ splash nếu frontend không phát "main-ready".
 const SPLASH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
 
+/// Thời gian tối thiểu splash hiển thị (tính từ lúc splash thực sự hiện),
+/// để splash không chỉ "nháy" một cái khi app khởi động nhanh.
+const SPLASH_MIN_DURATION: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Thời điểm splash được hiện lần đầu.
+static SPLASH_SHOWN_AT: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// Đã bắt đầu đóng splash: không hiện lại nữa.
+static SPLASH_CLOSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Hiện splash (chỉ lần đầu có tác dụng) và ghi lại thời điểm hiện.
+fn show_splash(app: &tauri::AppHandle, reason: &str) {
+    if SPLASH_CLOSING.load(Ordering::SeqCst) || SPLASH_SHOWN_AT.get().is_some() {
+        return;
+    }
+    if let Some(splash) = app.get_webview_window("splash") {
+        if splash.show().is_ok() {
+            let _ = SPLASH_SHOWN_AT.set(std::time::Instant::now());
+            println!("[STARTUP] Show splash by: {reason}");
+        }
+    }
+}
+
+/// Đóng splash khi đã hiển thị đủ SPLASH_MIN_DURATION.
+fn close_splash_after_min_duration(app: tauri::AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        // Splash có thể chưa kịp hiện (page-load chưa xong): chờ tối đa tới khi
+        // fallback chắc chắn đã chạy.
+        let wait_until = std::time::Instant::now() + SPLASH_SHOW_FALLBACK * 2;
+        while SPLASH_SHOWN_AT.get().is_none() && std::time::Instant::now() < wait_until {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        if let Some(shown_at) = SPLASH_SHOWN_AT.get() {
+            let remaining = SPLASH_MIN_DURATION.saturating_sub(shown_at.elapsed());
+            tokio::time::sleep(remaining).await;
+        }
+        SPLASH_CLOSING.store(true, Ordering::SeqCst);
+        if let Some(splash) = app.get_webview_window("splash") {
+            let _ = splash.close();
+        }
+    });
+}
+
+/// Thời gian tối đa chờ splash.html load xong trước khi ép hiện splash.
+const SPLASH_SHOW_FALLBACK: std::time::Duration = std::time::Duration::from_millis(500);
+
 /// Kết thúc giai đoạn khởi động: đóng splash và start worker.
 /// Được gọi bởi event "main-ready" hoặc bởi timeout dự phòng; chỉ lần gọi
 /// đầu tiên có tác dụng.
@@ -302,9 +365,7 @@ fn finish_startup(app: &tauri::AppHandle, reason: &str) {
         );
     }
 
-    if let Some(splash) = app.get_webview_window("splash") {
-        let _ = splash.close();
-    }
+    close_splash_after_min_duration(app.clone());
 
     //Kiểm tra cập nhật
     check_update_on_startup(app.clone(), Some(true));

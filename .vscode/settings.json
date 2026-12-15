@@ -1,0 +1,7 @@
+{
+  // Dùng language mode "tailwindcss" (extension bradlc.vscode-tailwindcss) cho CSS,
+  // để VSCode hiểu cú pháp Tailwind v4 như `@import "tailwindcss" source(none);`.
+  "files.associations": {
+    "*.css": "tailwindcss"
+  }
+}

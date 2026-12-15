@@ -8,7 +8,9 @@ import {
     File,
 } from "lucide-react";
 // Dùng bản PrismLight và chỉ đăng ký JSON/XML. Bản `Prism` đầy đủ kéo ~300 ngôn ngữ (~580KB).
-import { PrismLight as SyntaxHighlighter } from "react-syntax-highlighter";
+// Import thẳng prism-light: import từ root package kéo theo toàn bộ ~300 ngôn ngữ
+// (highlight.js + prism) vào bước optimize của Vite.
+import SyntaxHighlighter from "react-syntax-highlighter/dist/esm/prism-light";
 import json from "react-syntax-highlighter/dist/esm/languages/prism/json";
 import markup from "react-syntax-highlighter/dist/esm/languages/prism/markup";
 import { oneLight } from "react-syntax-highlighter/dist/esm/styles/prism";

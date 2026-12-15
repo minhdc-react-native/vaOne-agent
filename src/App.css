@@ -1,4 +1,8 @@
-@import "tailwindcss";
+/* Chỉ quét src/ (và index.html) để tìm class. Mặc định Tailwind v4 quét cả
+   thư mục gốc dự án, mất ~10s ở lần build CSS đầu tiên của Vite. */
+@import "tailwindcss" source(none);
+@source "../src";
+@source "../index.html";
 
 :root {
   /* Brand */
