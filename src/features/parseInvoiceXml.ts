@@ -231,6 +231,101 @@ function parseInvoiceItems(
     );
 }
 
+export interface IItemDecimals {
+    displayZero: string,
+    thousandSeparator: string,
+    decimalSeparator: string,
+    localCurrencyDecimalPlaces: number,
+    foreignCurrencyDecimalPlaces: number,
+    localUnitPriceDecimalPlaces: number,
+    foreignUnitPriceDecimalPlaces: number,
+    quantityDecimalPlaces: number,
+    exchangeRateDecimalPlaces: number,
+    ratioDecimalPlaces: number,
+}
+interface ICurrency {
+    code: string,
+    currencyNameEN: string,
+    separatorEN: string,
+    decimalNameEN: string,
+    currencyNameVN: string,
+    separatorVN: string,
+    decimalNameVN: string,
+    decimalConversionRate: number
+}
+/**
+ * Từ danh sách hàng hóa đã parse, lấy số chữ số thập phân lớn nhất
+ * của số lượng, đơn giá, thành tiền để hiển thị đồng nhất các cột tương ứng.
+ */
+export function getInvoiceItemDecimals(
+    currencyCode: string,
+    items: IInvoiceItem[] | undefined
+): {
+    decimal: IItemDecimals,
+    currency: ICurrency,
+    continuousPageNumbering: boolean,
+    lang: string
+} {
+    const result: IItemDecimals = {
+        displayZero: "",
+        thousandSeparator: " ",
+        decimalSeparator: ".",
+        localCurrencyDecimalPlaces: 0,
+        foreignCurrencyDecimalPlaces: 0,
+        localUnitPriceDecimalPlaces: 0,
+        foreignUnitPriceDecimalPlaces: 0,
+        quantityDecimalPlaces: 0,
+        exchangeRateDecimalPlaces: 0,
+        ratioDecimalPlaces: 0,
+    };
+
+    for (const item of items ?? []) {
+        result.quantityDecimalPlaces = Math.max(result.quantityDecimalPlaces, countDecimals(item.quantity));
+        result.localUnitPriceDecimalPlaces = Math.max(result.localUnitPriceDecimalPlaces, countDecimals(item.unitPrice));
+        result.localCurrencyDecimalPlaces = Math.max(result.localCurrencyDecimalPlaces, countDecimals(item.amount));
+    }
+
+    return {
+        continuousPageNumbering: false,
+        lang: 'vi',
+        decimal: result,
+        currency: {
+            code: currencyCode,
+            currencyNameEN: '',
+            separatorEN: '',
+            decimalNameEN: '',
+            currencyNameVN: '',
+            separatorVN: '',
+            decimalNameVN: '',
+            decimalConversionRate: 0
+        }
+    };
+}
+
+function countDecimals(
+    value: unknown
+): number {
+    const num = toNumber(
+        typeof value === "object" && value !== null
+            ? (value as Record<string, unknown>)["#text"]
+            : value
+    );
+
+    if (
+        num === undefined ||
+        !Number.isFinite(num) ||
+        Number.isInteger(num)
+    ) {
+        return 0;
+    }
+
+    // toExponential() xử lý được cả số rất nhỏ (vd: 1e-7)
+    const [mantissa, exponent] = num.toExponential().split("e");
+    const fractionLength = mantissa.split(".")[1]?.length ?? 0;
+
+    return Math.min(Math.max(0, fractionLength - Number(exponent)), 4);
+}
+
 function parseTaxItems(
     value: unknown
 ): ITaxItem[] {
@@ -285,6 +380,14 @@ function toStringValue(
         value === null
     ) {
         return undefined;
+    }
+
+    // Thẻ có thuộc tính (vd: <MCCQT Id="...">) được parse thành { "#text": ..., "@_Id": ... }
+    if (typeof value === "object") {
+        const text = (value as Record<string, unknown>)["#text"];
+        return text === undefined || text === null
+            ? undefined
+            : String(text).trim();
     }
 
     return String(value).trim();

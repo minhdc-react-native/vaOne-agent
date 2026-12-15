@@ -21,7 +21,7 @@ import { ISyncInvoice, syncInvoiceService } from "../service/syncInvoicesService
 import { InvoicePreview } from "./InvoicePreview";
 import clsx from "clsx";
 
-import { parseInvoiceXml } from "./parseInvoiceXml";
+import { getInvoiceItemDecimals, parseInvoiceXml } from "./parseInvoiceXml";
 import { imageUrlToBase64 } from "../api/services/image.service";
 import { generatePdf } from "../api/pdf";
 import { convertFileSrc } from "@tauri-apps/api/core";
@@ -65,7 +65,6 @@ export function InvoiceDataViewer({
         () => invoice?.xml_data ? parseInvoiceXml(invoice.xml_data) : null,
         [invoice.xml_data]
     );
-
     const content = activeTab === "json"
         ? jsonContent
         : xmlContent;
@@ -132,7 +131,9 @@ export function InvoiceDataViewer({
                 element.content = await imageUrlToBase64(url);
             }
         }
-        const path = await generatePdf([report], [invoicePdf]) as string;
+        const configDecimal = getInvoiceItemDecimals(invoicePdf.general.currency ?? "VND", invoicePdf.items);
+
+        const path = await generatePdf([report], [{ ...invoicePdf, config: configDecimal }]) as string;
         const url = convertFileSrc(path);
 
         setUrl({ url, path });
