@@ -34,12 +34,14 @@ export function usePauseTaxSyncWorker() {
     }, []);
 
     const startSyncWorker = useCallback(async () => {
-        await invoke("start_tax_sync_worker").catch((error) => {
+        try {
+            await invoke("start_tax_sync_worker");
+        } catch (error) {
             showNotification({
                 type: "warning",
-                message: "Không thể khởi động lại tax sync worker:"
-            })
-        });
+                message: `Không thể chạy dịch vụ đồng bộ: ${error}`
+            });
+        }
     }, [])
 
     const setWorkerRunning = useCallback(async (running: boolean) => {
@@ -50,7 +52,8 @@ export function usePauseTaxSyncWorker() {
             } else {
                 await stopSyncWorker();
             }
-            setIsRunning(running);
+            // Dịch vụ có thể từ chối chạy khi chưa có tài khoản kích hoạt.
+            setIsRunning(await invoke<boolean>("is_tax_sync_worker_running"));
         } catch (error) {
 
         } finally {

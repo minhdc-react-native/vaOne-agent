@@ -19,6 +19,18 @@ enum TrayState {
     Paused,
 }
 
+impl TrayState {
+    /// Màu chấm trạng thái.
+    fn color(self) -> [u8; 3] {
+        match self {
+            Self::Ok => [22, 163, 74],
+            Self::Syncing => [42, 120, 214],
+            Self::Error => [226, 98, 0],
+            Self::Paused => [98, 98, 107],
+        }
+    }
+}
+
 /// Chấm trạng thái hiện rồi ẩn, mỗi nhịp dài chừng này khi đang đồng bộ.
 const BLINK_INTERVAL: Duration = Duration::from_millis(600);
 
@@ -69,9 +81,7 @@ fn blink(app: &AppHandle) {
             return;
         }
         dot = !dot;
-        // Nhịp ẩn chấm chính là icon gốc.
-        let frame = if dot { TrayState::Syncing } else { TrayState::Ok };
-        let _ = set_icon(app, frame);
+        let _ = set_icon(app, dot.then(|| TrayState::Syncing.color()));
     }
 }
 
@@ -96,7 +106,7 @@ fn current_state(app: &AppHandle) -> Option<TrayState> {
 }
 
 fn apply(app: &AppHandle, state: TrayState) -> tauri::Result<()> {
-    set_icon(app, state)?;
+    set_icon(app, Some(state.color()))?;
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return Ok(());
     };
@@ -109,32 +119,20 @@ fn apply(app: &AppHandle, state: TrayState) -> tauri::Result<()> {
     tray.set_tooltip(Some(format!("vaOne plugin - {label}")))
 }
 
-fn set_icon(app: &AppHandle, state: TrayState) -> tauri::Result<()> {
+/// `dot`: màu chấm trạng thái; None: chỉ có icon gốc.
+fn set_icon(app: &AppHandle, dot: Option<[u8; 3]>) -> tauri::Result<()> {
     let (Some(tray), Some(icon)) = (app.tray_by_id(TRAY_ID), app.default_window_icon()) else {
         return Ok(());
     };
     let (width, height) = (icon.width(), icon.height());
-    let rgba = draw(icon.rgba(), width, height, state);
+    let rgba = draw(icon.rgba(), width, height, dot);
     tray.set_icon(Some(Image::new_owned(rgba, width, height)))
 }
 
-/// Vẽ chấm trạng thái nhỏ sát góc dưới phải; tạm dừng thì chuyển icon sang xám.
-fn draw(source: &[u8], width: u32, height: u32, state: TrayState) -> Vec<u8> {
+/// Vẽ chấm trạng thái nhỏ sát góc dưới phải, phần còn lại của icon giữ nguyên.
+fn draw(source: &[u8], width: u32, height: u32, dot: Option<[u8; 3]>) -> Vec<u8> {
     let mut rgba = source.to_vec();
-    if state == TrayState::Paused {
-        for px in rgba.chunks_exact_mut(4) {
-            let gray = (px[0] as u32 * 30 + px[1] as u32 * 59 + px[2] as u32 * 11) / 100;
-            // Làm nhạt để phân biệt được cả ở kích thước nhỏ.
-            let gray = ((gray + 150) / 2) as u8;
-            px[..3].copy_from_slice(&[gray, gray, gray]);
-        }
-    }
-    let color = match state {
-        TrayState::Ok => return rgba,
-        TrayState::Syncing => [42, 120, 214],
-        TrayState::Error => [226, 98, 0],
-        TrayState::Paused => [98, 98, 107],
-    };
+    let Some(color) = dot else { return rgba };
 
     let size = width.min(height) as f32;
     let radius = size * 0.15;
@@ -171,10 +169,21 @@ mod tests {
     #[test]
     fn dot_sits_in_the_bottom_right_corner() {
         const SIZE: u32 = 32;
-        let icon = draw(&[0; 32 * 32 * 4], SIZE, SIZE, TrayState::Syncing);
+        let icon = draw(&[0; 32 * 32 * 4], SIZE, SIZE, Some(TrayState::Syncing.color()));
         let painted = |x: u32, y: u32| icon[((y * SIZE + x) * 4 + 3) as usize] > 0;
         assert!(painted(26, 26) && painted(31, 26) && painted(26, 31));
         // Chừa lại logo: ngoài góc phần tư dưới phải không vẽ gì.
         assert!((0..SIZE).all(|y| (0..SIZE).all(|x| (x > 18 && y > 18) || !painted(x, y))));
+    }
+
+    #[test]
+    fn paused_icon_keeps_the_logo_colors() {
+        const SIZE: u32 = 32;
+        let logo = [226, 28, 42, 255].repeat((SIZE * SIZE) as usize);
+        let icon = draw(&logo, SIZE, SIZE, Some(TrayState::Paused.color()));
+        let pixel = |x: u32, y: u32| &icon[((y * SIZE + x) * 4) as usize..][..4];
+        assert_eq!(pixel(5, 5), [226, 28, 42, 255]);
+        assert_eq!(pixel(26, 26), [98, 98, 107, 255]);
+        assert_eq!(draw(&logo, SIZE, SIZE, None), logo);
     }
 }

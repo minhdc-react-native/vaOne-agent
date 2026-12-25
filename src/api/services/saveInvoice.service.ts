@@ -11,17 +11,20 @@ interface ILoginRequest {
     id: string;
 }
 export const saveInvoiceService = {
+    /** Xin token; lỗi thì throw. */
+    async requestToken(data: IInfoLogin) {
+        const res: any = await invoke("http_post", {
+            url: "https://login.saveinvoice.vn/api/users/api-token",
+            body: data
+        });
+        const token = res.token;
+        const id = await saveInvoiceService.getExternalAccountsIdByUserName(token, data);
+
+        return { token, id } as ILoginRequest;
+    },
     async apiToken(data: IInfoLogin) {
         try {
-            const res: any = await invoke("http_post", {
-                url: "https://login.saveinvoice.vn/api/users/api-token",
-                body: data
-            });
-            const token = res.token;
-            const id = await saveInvoiceService.getExternalAccountsIdByUserName(token, data);
-
-            return { token, id } as ILoginRequest;
-
+            return await saveInvoiceService.requestToken(data);
         } catch (e) {
             let errorMessage = "Đã xảy ra lỗi. Vui lòng kiểm tra lại!";
             if (axios.isAxiosError(e)) {

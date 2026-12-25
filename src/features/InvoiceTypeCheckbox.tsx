@@ -21,6 +21,7 @@ export const INVOICE_TYPES: { value: number, label: string, description?: string
 export type InvoiceType = (typeof INVOICE_TYPES)[number]["value"];
 
 import { useMemo } from "react";
+import { BorderLabel } from "../components/BorderLabel";
 import Checkbox from "../components/Checkbox";
 
 interface InvoiceTypeCheckboxProps {
@@ -66,12 +67,10 @@ export default function InvoiceTypeCheckbox({
     };
 
     return (
-        <div className="flex flex-col gap-1.5">
-            <div className="text-xs font-medium">
-                Loại hóa đơn đồng bộ
-            </div>
+        <div className="relative rounded-sm border border-(--border) px-3 pt-3 pb-2">
+            <BorderLabel>Loại hóa đơn đồng bộ</BorderLabel>
 
-            <div className="grid grid-cols-2 gap-1.5">
+            <div className="grid grid-cols-2 gap-x-6 gap-y-1.5">
                 {INVOICE_TYPES.map((item) => (
                     <Checkbox
                         key={item.value}

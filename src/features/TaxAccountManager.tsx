@@ -16,6 +16,7 @@ import {
     Trash2,
 } from "lucide-react";
 import Input from "../components/Input";
+import { BorderLabel } from "../components/BorderLabel";
 import { DateInput } from "../components/Date/DateInput";
 import Switch from "../components/Switch";
 import Button from "../components/Button";
@@ -84,8 +85,6 @@ const authLabels: Record<AuthStatus, string> = {
     failed: "Xác thực lỗi",
 };
 
-const labelClass = "mb-1.5 block text-xs font-medium text-foreground";
-
 function Field({
     label,
     required,
@@ -96,11 +95,8 @@ function Field({
     children: React.ReactNode;
 }) {
     return (
-        <div className="min-w-0">
-            <label className={labelClass}>
-                {label}
-                {required && <span className="ml-1 text-primary">*</span>}
-            </label>
+        <div className="group relative min-w-0">
+            <BorderLabel required={required}>{label}</BorderLabel>
             {children}
         </div>
     );
@@ -782,7 +778,7 @@ export default function TaxAccountManager({ isRunning }: ITaxAccountManager) {
                         </button>
                     </div>
 
-                    <div className="min-h-0 flex-1 space-y-1 overflow-y-auto p-3 scrollbar-hide">
+                    <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-3 pt-3.5 pb-3 scrollbar-hide">
                         {/* Tax credentials */}
                         <div className="space-y-3">
                             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -791,6 +787,7 @@ export default function TaxAccountManager({ isRunning }: ITaxAccountManager) {
                                     label="Mã số thuế"
                                     disabled={isEdit}
                                     sizeInput="xs"
+                                    labelPosition="border"
                                     required
                                     value={form.tax_code}
                                     onChange={(e) =>
@@ -801,6 +798,7 @@ export default function TaxAccountManager({ isRunning }: ITaxAccountManager) {
                                 <DateInput
                                     label="Ngày bắt đầu đồng bộ"
                                     sizeInput="xs"
+                                    labelPosition="border"
                                     required
                                     value={form.start_date ?? ""}
                                     onChange={(value) =>
@@ -812,6 +810,7 @@ export default function TaxAccountManager({ isRunning }: ITaxAccountManager) {
                                     label="Tên đăng nhập"
                                     disabled={isEdit}
                                     sizeInput="xs"
+                                    labelPosition="border"
                                     required
                                     value={form.username}
                                     onChange={(e) =>
@@ -827,13 +826,14 @@ export default function TaxAccountManager({ isRunning }: ITaxAccountManager) {
                                     password
                                     // placeholder="Mật khẩu truy cập..."
                                     sizeInput="xs"
+                                    labelPosition="border"
                                     required={!isEdit}
                                     value={form.password_key}
                                     onChange={(e) =>
                                         updateField("password_key", e.target.value)
                                     }
                                 />
-                                <div className="flex items-end justify-end">
+                                <div className="flex items-center justify-end">
                                     <Switch
                                         label="Kích hoạt"
                                         labelClass="text-xs"
@@ -849,6 +849,7 @@ export default function TaxAccountManager({ isRunning }: ITaxAccountManager) {
                                 label="Công ty"
                                 disabled={true}
                                 sizeInput="xs"
+                                labelPosition="border"
                                 value={form.note ?? ""}
                                 onChange={(e) =>
                                     updateField("note", e.target.value)
@@ -874,7 +875,7 @@ export default function TaxAccountManager({ isRunning }: ITaxAccountManager) {
                         <div className="space-y-3">
 
                             <Field label="Ứng dụng đích" required>
-                                <div className="flex gap-0.5 rounded-md bg-muted p-0.5">
+                                <div className="flex h-8 items-center gap-0.5 rounded-sm border border-(--border) px-1 pt-1 pb-0.5">
                                     {TARGET_APPS.map((app) => (
                                         <button
                                             key={app}
@@ -884,9 +885,9 @@ export default function TaxAccountManager({ isRunning }: ITaxAccountManager) {
                                                 if (app === "vaShop") updateField("org_unit", "VP");
                                                 updateField("type_app", app);
                                             }}
-                                            className={`flex h-6 flex-1 cursor-pointer items-center justify-center gap-1.5
+                                            className={`flex h-5.5 flex-1 cursor-pointer items-center justify-center gap-1.5
                                                 rounded font-medium transition-colors ${form.type_app === app
-                                                    ? "bg-white text-primary shadow-sm"
+                                                    ? "bg-primary-soft text-primary"
                                                     : "text-muted-foreground hover:text-foreground"}`}
                                         >
                                             {form.type_app === app && <Check size={13} />}
@@ -900,6 +901,7 @@ export default function TaxAccountManager({ isRunning }: ITaxAccountManager) {
                                 <Input
                                     label={label_access_code}
                                     sizeInput="xs"
+                                    labelPosition="border"
                                     required
                                     value={form.access_code}
                                     onChange={(e) =>
@@ -910,6 +912,7 @@ export default function TaxAccountManager({ isRunning }: ITaxAccountManager) {
                                 <Input
                                     label="Tài khoản ứng dụng"
                                     sizeInput="xs"
+                                    labelPosition="border"
                                     required
                                     value={form.user_app ?? ""}
                                     onChange={(e) =>
@@ -924,6 +927,7 @@ export default function TaxAccountManager({ isRunning }: ITaxAccountManager) {
                                     </div>}
                                     password
                                     sizeInput="xs"
+                                    labelPosition="border"
                                     value={form.pass_app_key ?? ""}
                                     // placeholder="Mật khẩu áp dụng..."
                                     onChange={(e) =>
@@ -933,14 +937,14 @@ export default function TaxAccountManager({ isRunning }: ITaxAccountManager) {
 
 
                                 {["vaOnline", "vaOne"].includes(form.type_app) ?
-                                    <div className="flex-1 flex flex-col gap-1">
-                                        <span className="text-xs font-medium">Đơn vị dữ liệu</span>
+                                    <div className="group relative flex-1">
+                                        <BorderLabel>Đơn vị dữ liệu</BorderLabel>
                                         <div className="flex gap-1 items-center">
                                             <ComboPopup
                                                 value={orgUnits.find(i => i.id === form.org_unit)}
                                                 data={orgUnits}
                                                 placement="bottom-start"
-                                                className="w-45 h-7"
+                                                className="min-w-0 flex-1 h-8"
                                                 onClear={() => {
                                                     updateField("org_unit", "")
                                                 }}
@@ -962,6 +966,7 @@ export default function TaxAccountManager({ isRunning }: ITaxAccountManager) {
                                 label="Đường dẫn truy cập (cài riêng mới phải nhập)"
                                 placeholder={"ví dụ: http://192.168.1.123:9999"}
                                 sizeInput="xs"
+                                labelPosition="border"
                                 value={form.url_api ?? ""}
                                 onChange={(e) =>
                                     updateField("url_api", e.target.value)

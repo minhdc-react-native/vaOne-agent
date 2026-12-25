@@ -157,11 +157,52 @@ impl Database {
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
+
+            -- Lịch sử đồng bộ từ nhà cung cấp hóa đơn, chỉ để theo dõi: số
+            -- liệu và lỗi dạng JSON, không có nội dung hóa đơn.
+            CREATE TABLE IF NOT EXISTS supplier_syncs (
+                id INTEGER PRIMARY KEY,
+                data TEXT NOT NULL
+            );
             ",
         )
         .map_err(|e| TaxSyncError::Database(e.to_string()))?;
 
         Ok(())
+    }
+
+    /// Ghi một lượt đồng bộ nhà cung cấp.
+    pub fn save_supplier_sync(&self, id: i64, data: &str) -> Result<()> {
+        let conn = self.connect()?;
+        conn.execute(
+            "INSERT INTO supplier_syncs (id, data) VALUES (?1, ?2)
+             ON CONFLICT(id) DO UPDATE SET data = excluded.data",
+            params![id, data],
+        )
+        .map_err(db_error)?;
+        Ok(())
+    }
+
+    /// Xóa các lượt đồng bộ nhà cung cấp không nằm trong `ids`.
+    pub fn keep_supplier_syncs(&self, ids: &[u64]) -> Result<()> {
+        let ids = serde_json::to_string(ids).map_err(|e| TaxSyncError::Database(e.to_string()))?;
+        self.connect()?
+            .execute(
+                "DELETE FROM supplier_syncs WHERE id NOT IN (SELECT value FROM json_each(?1))",
+                params![ids],
+            )
+            .map_err(db_error)?;
+        Ok(())
+    }
+
+    /// Các lượt đồng bộ nhà cung cấp đã ghi, cũ nhất trước.
+    pub fn get_supplier_syncs(&self) -> Result<Vec<String>> {
+        let conn = self.connect()?;
+        let mut statement = conn
+            .prepare("SELECT data FROM supplier_syncs ORDER BY id")
+            .map_err(db_error)?;
+        let rows = statement.query_map([], |row| row.get(0)).map_err(db_error)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(db_error)
     }
 
     // ---------------------------------------------------------
@@ -354,4 +395,47 @@ pub fn validate_date(date: &str) -> Result<()> {
     chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
         .map(|_| ())
         .map_err(|_| TaxSyncError::InvalidDate(date.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_chosen_supplier_syncs() {
+        let path = std::env::temp_dir().join(format!("supplier-syncs-{}.sqlite3", uuid::Uuid::new_v4()));
+        let db = Database::new(&path).unwrap();
+        for id in 1..=4 {
+            db.save_supplier_sync(id, &format!("lượt {id}")).unwrap();
+        }
+        db.save_supplier_sync(3, "lượt 3 xong").unwrap();
+        db.keep_supplier_syncs(&[3, 4]).unwrap();
+        assert_eq!(db.get_supplier_syncs().unwrap(), ["lượt 3 xong", "lượt 4"]);
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+    }
+
+    #[test]
+    fn knows_whether_any_account_is_enabled() {
+        let path = std::env::temp_dir().join(format!("enabled-{}.sqlite3", uuid::Uuid::new_v4()));
+        let db = Database::new(&path).unwrap();
+        assert!(!db.has_enabled_tax_account().unwrap());
+        let conn = db.connect().unwrap();
+        for (tax_code, enabled, expected) in
+            [("0101234567", false, false), ("0107654321", true, true), ("0107654321", false, false)]
+        {
+            conn.execute(
+                "INSERT OR REPLACE INTO tax_accounts (tax_code, username, password_key, start_date, enabled)
+                 VALUES (?1, ?1, 'k', '2026-12-01', ?2)",
+                params![tax_code, enabled],
+            )
+            .unwrap();
+            assert_eq!(db.has_enabled_tax_account().unwrap(), expected);
+        }
+        drop(conn);
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+    }
 }

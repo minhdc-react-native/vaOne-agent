@@ -193,6 +193,7 @@ pub fn run() {
 
             let invoice_db_manager = InvoiceDatabaseManager::new(app_data_dir.join("invoices"));
 
+            services::other_invoice::web_receive::load_history(&db);
             app.manage(db.clone());
             app.manage(invoice_db_manager);
 
@@ -229,7 +230,7 @@ pub fn run() {
 
             // Nếu "main-ready" đến trước khi worker được manage thì lúc đó
             // finish_startup chưa start được worker: start bù ở đây.
-            // manager.start() idempotent nên gọi lại cũng không sao.
+            // Dịch vụ đang chạy thì start_worker không làm gì nên gọi lại cũng không sao.
             if MAIN_READY.load(Ordering::SeqCst) {
                 start_worker(app.handle());
             }
@@ -270,6 +271,11 @@ pub fn run() {
             commands::invoice::start_invoice_tct_sync,
             commands::invoice::start_save_invoice_sync,
             commands::invoice::start_m_invoice_sync,
+            commands::invoice::start_supplier_web_sync,
+            commands::invoice::get_supplier_syncs,
+            commands::invoice::get_supplier_session,
+            commands::invoice::cancel_supplier_sync,
+            commands::invoice::retry_supplier_sync,
             commands::system::captcha_train,
             commands::system::captcha_predict,
             commands::system::open_modal_window,
@@ -379,11 +385,17 @@ fn finish_startup(app: &tauri::AppHandle, reason: &str) {
 }
 
 fn start_worker(app: &tauri::AppHandle) {
-    if let Some(manager) = app.try_state::<TaxSyncWorkerManager>() {
-        if let Err(e) = manager.start() {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let (Some(manager), Some(db)) = (app.try_state::<TaxSyncWorkerManager>(), app.try_state::<Database>()) else {
+            return;
+        };
+        if let Err(e) = manager.follow_accounts(&db).await {
             eprintln!("Failed to start worker: {e}");
         }
-    }
+        // Không có tài khoản kích hoạt thì icon khay phải là tạm dừng ngay từ đầu.
+        services::tray_status::refresh(&app);
+    });
 }
 
 fn get_pdfium_path(app: &App) -> tauri::Result<PathBuf> {

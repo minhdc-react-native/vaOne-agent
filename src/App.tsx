@@ -7,6 +7,8 @@ import {
   isEnabled,
 } from "@tauri-apps/plugin-autostart";
 import { useAppStore } from "./stores/app.store";
+import { restoreSupplierSession } from "./service/supplierLogin";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { invoke } from "@tauri-apps/api/core";
 
 // Lúc khởi động chỉ cần route "/blank". Các page còn lại được lazy-load
@@ -15,6 +17,7 @@ import { invoke } from "@tauri-apps/api/core";
 const SettingsPage = lazy(() => import("./pages/Settings"));
 const Dashboard = lazy(() => import("./pages/Dashboard"));
 const WebApps = lazy(() => import("./pages/WebApps"));
+const SupplierSync = lazy(() => import("./pages/SupplierSync"));
 const LoginPage = lazy(() => import("./pages/LoginPage"));
 const QuitPage = lazy(() => import("./pages/QuitPage"));
 const ProgressTask = lazy(() => import("./pages/ProgressTask"));
@@ -63,6 +66,11 @@ function App() {
           navigateRef.current(route, { state: data });
         }),
 
+        // Đăng xuất từ web.
+        listen("supplier-logout", () => {
+          useAppStore.getState().clearSupplier();
+        }),
+
         listen("modal_closed", () => {
           setOpenOverlay(false);
         }),
@@ -91,6 +99,13 @@ function App() {
       unlisteners.forEach(unlisten => unlisten());
     };
   }, [setOpenOverlay, setSyncProgress]);
+
+  const restored = useRef(false);
+  useEffect(() => {
+    if (restored.current || getCurrentWindow().label !== "main") return;
+    restored.current = true;
+    void restoreSupplierSession();
+  }, []);
 
   // useUpdater();
   const autostartInitialized = useAppStore(store => store.autostartInitialized);
@@ -134,6 +149,7 @@ function App() {
           <Route path="/tax-config/:taxCode?" element={<TaxConfig />} />
           <Route path="/history-invoice/:taxCode?" element={<TaxInvoiceManager />} />
           <Route path="/web-apps" element={<WebApps />} />
+          <Route path="/supplier-sync" element={<SupplierSync />} />
           <Route path="/login" element={<LoginPage />} />
           <Route path="/get-invoices" element={<GetInvoices />} />
           <Route path="/progress-task" element={<ProgressTask />} />

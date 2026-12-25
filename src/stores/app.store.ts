@@ -13,6 +13,11 @@ export interface ILogin {
     info: any
 }
 
+/** Tài khoản nhà cung cấp đang dùng, để tự đăng nhập lại khi mở ứng dụng. */
+export type IActiveSupplier = Pick<ILogin, "source" | "taxCode" | "username" | "password">;
+
+const isSupplier = (source?: string) => source === "M-SMI" || source === "SAVE-INVOICE";
+
 interface ISyncProgress {
     completed: number;
     total: number;
@@ -32,6 +37,10 @@ interface IAppState {
     savePassword: Record<string, string>;
     setLogin: (login: ILogin | null) => void;
     login: ILogin | null;
+
+    /** null: chưa đăng nhập, đã đăng xuất hoặc người dùng không lưu mật khẩu. */
+    activeSupplier: IActiveSupplier | null;
+    clearSupplier: () => void;
 
     /** Tài khoản đang lọc ở trang Tổng quan; rỗng là tất cả. */
     overviewTaxCode: string;
@@ -59,9 +68,19 @@ export const useAppStore = create<IAppState>()(
                 } : {
                     ...state.savePassword
                 },
-                login: login
+                login: login,
+                activeSupplier: login && isSupplier(login.source)
+                    ? login.password
+                        ? { source: login.source, taxCode: login.taxCode, username: login.username, password: login.password }
+                        : null
+                    : state.activeSupplier,
             })),
             login: null,
+            activeSupplier: null,
+            clearSupplier: () => set((state) => ({
+                activeSupplier: null,
+                login: isSupplier(state.login?.source) ? null : state.login,
+            })),
             overviewTaxCode: "",
             setOverviewTaxCode: (overviewTaxCode) => set({ overviewTaxCode }),
             syncProgress: null,
@@ -83,6 +102,7 @@ export const useAppStore = create<IAppState>()(
                 autostartInitialized: state.autostartInitialized,
                 delayRequest: state.delayRequest,
                 savePassword: state.savePassword,
+                activeSupplier: state.activeSupplier,
                 overviewTaxCode: state.overviewTaxCode
             })
         }

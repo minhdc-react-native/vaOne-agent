@@ -85,7 +85,10 @@ export function useOverview(active = true) {
                 ? "syncing"
                 : "ok";
 
-    const scanText = totals.lastScan
+    const noneEnabled = !!query.data && !query.data.accounts.some((a) => a.enabled);
+    const scanText = noneEnabled
+        ? "Chưa có tài khoản nào được kích hoạt"
+        : totals.lastScan
         ? `Quét gần nhất: ${formatAgo(totals.lastScan)}`
         : "Chưa quét lần nào";
 

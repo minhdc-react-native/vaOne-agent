@@ -10,7 +10,7 @@ import {
     type ISyncSettingsView,
 } from "../service/syncSettingsService";
 
-type Key = Exclude<keyof ISyncSettings, "tax_auto_slowdown">;
+type Key = Exclude<keyof ISyncSettings, "tax_auto_slowdown" | "keep_supplier_session">;
 type Draft = Record<Key, string>;
 
 interface Field {
@@ -61,6 +61,10 @@ const GROUPS: { title: string; fields: Field[] }[] = [
                 key: "upload_retry_secs", label: "Đẩy tiếp hóa đơn còn lại sau", unit: "giây", scale: 1,
                 hint: "Có hóa đơn mới tải về thì đẩy ngay, không chờ hết thời gian này.",
             },
+            {
+                key: "supplier_history_limit", label: "Số lượt lưu lịch sử đồng bộ", unit: "lượt", scale: 1,
+                hint: "Đồng bộ từ M-Invoice và Save-Invoice.",
+            },
         ],
     },
 ];
@@ -88,6 +92,7 @@ export function SyncSettingsCard() {
     const [view, setView] = useState<ISyncSettingsView | null>(null);
     const [draft, setDraft] = useState<Draft | null>(null);
     const [autoSlowdown, setAutoSlowdown] = useState(true);
+    const [keepSession, setKeepSession] = useState(false);
     const [error, setError] = useState("");
     const [saving, setSaving] = useState(false);
 
@@ -98,6 +103,7 @@ export function SyncSettingsCard() {
             setView(loaded);
             setDraft(toDraft(loaded.current));
             setAutoSlowdown(loaded.current.tax_auto_slowdown);
+            setKeepSession(loaded.current.keep_supplier_session);
         } catch (err) {
             setError(`Không đọc được cấu hình đồng bộ: ${err}`);
         }
@@ -135,13 +141,15 @@ export function SyncSettingsCard() {
     ) as Record<Key, number | null>;
     const invalid = FIELDS.some(({ key }) => values[key] === null);
     const changed = FIELDS.some(({ key }) => values[key] !== view.current[key])
-        || autoSlowdown !== view.current.tax_auto_slowdown;
+        || autoSlowdown !== view.current.tax_auto_slowdown
+        || keepSession !== view.current.keep_supplier_session;
     const isDefault = FIELDS.every(({ key }) => values[key] === view.defaults[key])
-        && autoSlowdown === view.defaults.tax_auto_slowdown;
+        && autoSlowdown === view.defaults.tax_auto_slowdown
+        && keepSession === view.defaults.keep_supplier_session;
 
     const save = async () => {
         if (invalid) return;
-        const settings = { ...values, tax_auto_slowdown: autoSlowdown } as ISyncSettings;
+        const settings = { ...values, tax_auto_slowdown: autoSlowdown, keep_supplier_session: keepSession } as ISyncSettings;
         setSaving(true);
         try {
             await syncSettingsService.save(settings);
@@ -165,16 +173,17 @@ export function SyncSettingsCard() {
                 </div>
             )}
 
-            <div className="grid grid-cols-2 items-start gap-6">
-                {GROUPS.map((group) => (
-                    <div key={group.title} className="space-y-3">
-                        <h4 className="font-semibold text-muted-foreground">{group.title}</h4>
-                        {group.fields.map((field) => {
+            {/* Hai nhóm dùng chung hàng của lưới để các mục cùng dòng luôn ngang nhau. */}
+            <div className="grid grid-cols-2 items-start gap-x-6 gap-y-3">
+                {GROUPS.map((group, column) => (
+                    <div key={group.title} className="contents">
+                        <h4 className="font-semibold text-muted-foreground" style={{ gridColumn: column + 1, gridRow: 1 }}>{group.title}</h4>
+                        {group.fields.map((field, row) => {
                             const { key, label, hint, unit, scale } = field;
                             const bad = values[key] === null;
                             const range = `${view.min[key] / scale} đến ${view.max[key] / scale} ${unit}`;
                             return (
-                                <div key={key} className="flex items-start justify-between gap-3">
+                                <div key={key} className="flex items-start justify-between gap-3" style={{ gridColumn: column + 1, gridRow: row + 2 }}>
                                     <label htmlFor={key} className="min-w-0 flex-1">
                                         <span className="block text-sm font-medium">{label}</span>
                                         <span className={bad ? "text-xs text-red-500" : "text-xs text-muted-foreground"}>
@@ -214,13 +223,22 @@ export function SyncSettingsCard() {
             />
 
             <Divider />
-            <div className="flex justify-end gap-2">
+            <div className="flex items-center gap-2">
+                <Switch
+                    className="mr-auto"
+                    label="Duy trì kết nối đồng bộ dữ liệu"
+                    description="Mở ứng dụng thì tự đăng nhập lại nhà cung cấp hóa đơn."
+                    checked={keepSession}
+                    disabled={saving}
+                    onChange={setKeepSession}
+                />
                 <Button
                     variant="ghost"
                     disabled={isDefault || saving}
                     onClick={() => {
                         setDraft(toDraft(view.defaults));
                         setAutoSlowdown(view.defaults.tax_auto_slowdown);
+                        setKeepSession(view.defaults.keep_supplier_session);
                     }}
                 >
                     Về mặc định

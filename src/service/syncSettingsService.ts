@@ -8,7 +8,11 @@ export interface ISyncSettings {
     tax_auto_slowdown: boolean;
     upload_delay_ms: number;
     upload_batch_size: number;
+    /** Số lượt giữ trong lịch sử của mỗi nhà cung cấp hóa đơn. */
+    supplier_history_limit: number;
     upload_retry_secs: number;
+    /** Mở ứng dụng thì tự đăng nhập lại nhà cung cấp hóa đơn đang dùng. */
+    keep_supplier_session: boolean;
 }
 
 export interface ISyncSettingsView {

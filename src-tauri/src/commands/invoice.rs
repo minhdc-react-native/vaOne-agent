@@ -1,6 +1,7 @@
 use crate::models::system::SyncState;
 use crate::services::other_invoice::m_invoice::run_sync_flow_m_invoice;
 use crate::services::other_invoice::save_invoice::run_sync_flow_save_invoice;
+use crate::services::other_invoice::web_receive;
 use crate::services::tct::fetch_invoices::run_sync_flow;
 
 /// Loại hóa đơn hợp lệ: 1..=4. Kiểm tra trước khi đánh dấu running: giá trị
@@ -153,4 +154,33 @@ pub async fn start_save_invoice_sync(
         .await;
     });
     Ok(())
+}
+
+/// Đăng nhập nhà cung cấp xong theo yêu cầu của web vaShop: tải rồi nhờ web lưu.
+#[tauri::command]
+pub async fn start_supplier_web_sync(request: web_receive::StartRequest) -> Result<(), String> {
+    web_receive::start(request)
+}
+
+/// Phiên đăng nhập nhà cung cấp tray đang giữ.
+#[tauri::command]
+pub fn get_supplier_session() -> Option<web_receive::Session> {
+    web_receive::current_session()
+}
+
+/// Các lượt đồng bộ nhà cung cấp gần đây, cho trang theo dõi.
+#[tauri::command]
+pub fn get_supplier_syncs() -> Vec<web_receive::JobView> {
+    web_receive::list()
+}
+
+#[tauri::command]
+pub fn cancel_supplier_sync(id: u64) {
+    web_receive::cancel_by_id(id)
+}
+
+/// Gửi lại các hóa đơn web chưa lưu được.
+#[tauri::command]
+pub fn retry_supplier_sync(id: u64) -> Result<(), String> {
+    web_receive::retry_by_id(id)
 }

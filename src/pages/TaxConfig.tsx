@@ -41,6 +41,9 @@ export const TaxConfig = () => {
     };
 
     const onConfirm = async () => {
+        // Không có tài khoản kích hoạt thì dịch vụ tự dừng, không cần nhắc bật lại.
+        const accounts = await invoke<{ enabled: boolean }[]>("get_tax_accounts").catch(() => null);
+        if (accounts && !accounts.some((a) => a.enabled)) return true;
         const confirmed = await dialog.question(
             `Bạn đang dừng dịch vụ, bạn nên bật lại dịch vụ đồng bộ!, bạn vẫn muốn thoát màn hình? `,
             "Thoát màn hình",

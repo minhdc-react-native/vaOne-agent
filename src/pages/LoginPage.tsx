@@ -14,9 +14,10 @@ export default function LoginPage() {
         case "TCT": //TCT
             return <LoginTctPage params={params} />
         case "M-SMI": //M-SMI
-            return <LoginMInvoicePage params={params} />
+            // key: yêu cầu mới từ web thì làm lại từ đầu, không giữ tham số cũ
+            return <LoginMInvoicePage key={location.key} params={params} />
         case "SAVE-INVOICE": //Save-Invoice
-            return <LoginSaveInvoicePage params={params} />
+            return <LoginSaveInvoicePage key={location.key} params={params} />
         default:
             return <LoginEmpty />
     }

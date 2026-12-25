@@ -108,6 +108,26 @@ pub async fn get(
     serde_json::from_str(&text).map_err(|e| e.to_string())
 }
 
+/// Tải nguyên nội dung file.
+pub async fn get_bytes(
+    url: &str,
+    delay: Option<u64>,
+    headers: Option<HashMap<String, String>>,
+) -> ApiResult<Vec<u8>> {
+    wait(delay).await;
+    let response = get_client()
+        .get(url)
+        .headers(build_headers(None, headers)?)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(format!("HTTP {status}"));
+    }
+    response.bytes().await.map(|b| b.to_vec()).map_err(|e| e.to_string())
+}
+
 pub async fn post(
     url: &str,
     body: &Value,

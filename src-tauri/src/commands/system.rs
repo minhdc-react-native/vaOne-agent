@@ -1,5 +1,6 @@
 use crate::models::system::AgentInfo;
 use crate::models::system::{Login, UpdateAvailablePayload};
+use crate::services::other_invoice::web_receive;
 use crate::services::popup;
 use crate::services::progress_store::ProgressStore;
 use crate::services::update::check_update_on_startup;
@@ -68,6 +69,7 @@ pub fn call_emit_event(event: String, tenant_id: String, data: Value) -> Result<
 
 #[tauri::command]
 pub fn connect_invoice(login: Login) -> Result<(), String> {
+    web_receive::logged_in(&login.source, &login.tax_code, &login.username);
     let app_state = APP_STATE.get().ok_or("APP_STATE chưa được khởi tạo")?;
 
     let mut state = app_state.lock().map_err(|e| e.to_string())?;

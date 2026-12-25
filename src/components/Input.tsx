@@ -1,5 +1,6 @@
 import {
     forwardRef,
+    useId,
     useState,
     type InputHTMLAttributes,
     type ReactNode,
@@ -7,12 +8,14 @@ import {
 
 import { Eye, EyeOff } from "lucide-react";
 import { cn } from "../lib/utils";
+import { BorderLabel } from "./BorderLabel";
 
 
 export interface InputProps
     extends InputHTMLAttributes<HTMLInputElement> {
     label?: ReactNode;
-    labelPosition?: "top" | "left" | "right";
+    /** border: label đè lên mép trên của ô, đỡ tốn chiều cao. */
+    labelPosition?: "top" | "left" | "right" | "border";
     labelWidth?: number;
     error?: string;
     icon?: ReactNode;
@@ -40,6 +43,8 @@ const Input = forwardRef<HTMLInputElement, InputProps>(
         },
         ref
     ) => {
+        const autoId = useId();
+        const border = labelPosition === "border";
         const [showPassword, setShowPassword] = useState(false);
 
         const inputType = password
@@ -49,8 +54,8 @@ const Input = forwardRef<HTMLInputElement, InputProps>(
             : type;
 
         const wrapperClass =
-            labelPosition === "top"
-                ? "flex flex-col gap-1"
+            labelPosition === "top" || border
+                ? "group relative flex flex-col gap-1"
                 : "flex items-center gap-3";
 
         const labelClass =
@@ -62,7 +67,10 @@ const Input = forwardRef<HTMLInputElement, InputProps>(
             <div className={cn("w-full", wrapperClass,
                 sizeInput === "sm" ? "text-sm" : "text-xs"
             )}>
-                {label && (
+                {label && border && (
+                    <BorderLabel htmlFor={props.id ?? autoId} required={required}>{label}</BorderLabel>
+                )}
+                {label && !border && (
                     <label className={labelClass} style={{ width: labelWidth }}>
                         {label} {required && <span className="text-red-500">*</span>}
                     </label>
@@ -76,6 +84,7 @@ const Input = forwardRef<HTMLInputElement, InputProps>(
                         error ? "border-red-500" : "border-(--border)",
                         disabled && "opacity-60",
                         sizeInput === "sm" ? "rounded-sm h-7" : "rounded-sm h-7",
+                        border && "h-8",
                         classInput
                     )}
                 >
@@ -96,6 +105,7 @@ const Input = forwardRef<HTMLInputElement, InputProps>(
                             className
                         )}
                         {...props}
+                        id={props.id ?? (border ? autoId : undefined)}
                     />
 
                     {password && (

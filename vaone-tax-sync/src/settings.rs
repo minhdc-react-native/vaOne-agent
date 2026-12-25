@@ -35,6 +35,10 @@ pub struct SyncSettings {
     pub upload_batch_size: u32,
     /// Thời gian chờ trước khi đẩy tiếp các hóa đơn chưa đẩy được.
     pub upload_retry_secs: u64,
+    /// Số lượt đồng bộ gần nhất giữ trong lịch sử của mỗi nhà cung cấp hóa đơn.
+    pub supplier_history_limit: u32,
+    /// Mở ứng dụng thì tự đăng nhập lại nhà cung cấp hóa đơn đang dùng.
+    pub keep_supplier_session: bool,
 }
 
 impl Default for SyncSettings {
@@ -48,6 +52,8 @@ impl Default for SyncSettings {
             upload_delay_ms: 2_000,
             upload_batch_size: 20,
             upload_retry_secs: 5,
+            supplier_history_limit: 10,
+            keep_supplier_session: false,
         }
     }
 }
@@ -62,6 +68,8 @@ impl SyncSettings {
         upload_delay_ms: 0,
         upload_batch_size: 1,
         upload_retry_secs: 5,
+        supplier_history_limit: 1,
+        keep_supplier_session: false,
     };
 
     pub const MAX: Self = Self {
@@ -73,6 +81,8 @@ impl SyncSettings {
         upload_delay_ms: 60_000,
         upload_batch_size: 100,
         upload_retry_secs: 3_600,
+        supplier_history_limit: 100,
+        keep_supplier_session: false,
     };
 
     /// Đưa mọi giá trị về trong khoảng MIN..=MAX.
@@ -97,6 +107,10 @@ impl SyncSettings {
             upload_retry_secs: self
                 .upload_retry_secs
                 .clamp(min.upload_retry_secs, max.upload_retry_secs),
+            supplier_history_limit: self
+                .supplier_history_limit
+                .clamp(min.supplier_history_limit, max.supplier_history_limit),
+            keep_supplier_session: self.keep_supplier_session,
         }
     }
 
@@ -212,6 +226,7 @@ mod tests {
         let mut settings = SyncSettings {
             tax_delay_ms: 3_500,
             upload_batch_size: 50,
+            keep_supplier_session: true,
             ..Default::default()
         };
         db.save_sync_settings(&settings).unwrap();

@@ -5,19 +5,21 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use super::supplier_login::SAVE_INVOICE_HOST;
+use super::upload_format::take;
 use crate::services::local_server::types::SourceInvoice;
 use crate::services::update::update_progress;
 
-fn get_url(invoice_type: u8, id_account: &str) -> String {
+fn get_url(host: &str, invoice_type: u8, id_account: &str) -> String {
     match invoice_type {
         // 1: Mua vào
         1 | 3 => format!(
-            "https://login.saveinvoice.vn/api/invoices/account/{}/type/purchase",
+            "{host}/api/invoices/account/{}/type/purchase",
             id_account
         ),
         // 2: Bán ra
         2 | 4 => format!(
-            "https://login.saveinvoice.vn/api/invoices/account/{}/type/sold",
+            "{host}/api/invoices/account/{}/type/sold",
             id_account
         ),
         _ => panic!("Invalid invoice type"),
@@ -52,6 +54,45 @@ fn build_between_value(from_date: &str, to_date: &str) -> Result<String, String>
     Ok(format!("{}@{}", from_ms, to_ms))
 }
 
+/// Một trang danh sách hóa đơn (trang đầu là 0). Hết hóa đơn thì trả về rỗng.
+pub(super) async fn fetch_save_page(
+    host: &str,
+    invoice_type: u8,
+    from_date: &str,
+    to_date: &str,
+    token: Option<&str>,
+    delay: Option<u64>,
+    id_account: &str,
+    page: usize,
+) -> Result<Vec<Value>, String> {
+    let page_size = 50;
+    let lazy_load_event = json!({
+        "first": page * page_size,
+        "rows": page_size,
+        "page": page,
+        "sortField": null,
+        "sortOrder": null,
+        "filters": {
+            "tags": {
+                "value": null,
+                "matchMode": "in"
+            },
+            "data.tdlap": {
+                "value": build_between_value(from_date, to_date)?,
+                "matchMode": "between"
+            }
+        }
+    });
+    let params = HashMap::from([("lazyLoadEvent".to_string(), lazy_load_event)]);
+    let headers = token.map(|t| HashMap::from([("apiToken".to_string(), t.to_string())]));
+    let url = get_url(host, invoice_type, id_account);
+    let mut res: Value = crate::api::http::get(&url, None, delay, headers, Some(params)).await?;
+    Ok(match take(&mut res, "items") {
+        Value::Array(items) => items,
+        _ => Vec::new(),
+    })
+}
+
 async fn fetch_save_invoices(
     invoice_type: u8,
     from_date: String,
@@ -62,57 +103,24 @@ async fn fetch_save_invoices(
     id_account: String,
 ) -> Result<Vec<Value>, String> {
     let mut result = Vec::new();
-    let page_size = 50;
     let mut page = 0;
 
-    let between = build_between_value(&from_date, &to_date)?;
-
-    let mut headers = HashMap::new();
-    if let Some(token) = token {
-        headers.insert("apiToken".to_string(), token);
-    }
-
-    let url = get_url(invoice_type, &id_account);
-
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            break;
-        }
-
-        let lazy_load_event = json!({
-            "first": page * page_size,
-            "rows": page_size,
-            "page": page,
-            "sortField": null,
-            "sortOrder": null,
-            "filters": {
-                "tags": {
-                    "value": null,
-                    "matchMode": "in"
-                },
-                "data.tdlap": {
-                    "value": between,
-                    "matchMode": "between"
-                }
-            }
-        });
-
-        let mut params = HashMap::new();
-        params.insert("lazyLoadEvent".to_string(), lazy_load_event);
-
-        let res: Value =
-            crate::api::http::get(&url, None, delay, Some(headers.clone()), Some(params)).await?;
-
-        let Some(items) = res["items"].as_array() else {
-            break;
-        };
-
+    while !cancel.load(Ordering::Relaxed) {
+        let items = fetch_save_page(
+            SAVE_INVOICE_HOST,
+            invoice_type,
+            &from_date,
+            &to_date,
+            token.as_deref(),
+            delay,
+            &id_account,
+            page,
+        )
+        .await?;
         if items.is_empty() {
             break;
         }
-
-        result.extend(items.iter().cloned());
-
+        result.extend(items);
         page += 1;
     }
     result.sort_by(|a, b| {

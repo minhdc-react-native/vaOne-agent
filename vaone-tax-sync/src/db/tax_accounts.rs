@@ -630,6 +630,17 @@ impl Database {
         .map_err(db_error)
     }
 
+    /// Có tài khoản nào đang kích hoạt không, kể cả tài khoản đang lỗi đăng nhập.
+    pub fn has_enabled_tax_account(&self) -> Result<bool> {
+        self.connect()?
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM tax_accounts WHERE enabled = 1)",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(db_error)
+    }
+
     pub fn get_enabled_tax_accounts(
         &self,
         is_error: bool,

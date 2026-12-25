@@ -7,6 +7,7 @@ use vaone_tax_sync::{
     settings::SyncSettings,
 };
 
+use crate::services::other_invoice::web_receive;
 use crate::commands::system::run_blocking;
 use crate::services::{web_sync, worker_manage::TaxSyncWorkerManager};
 
@@ -96,13 +97,16 @@ pub async fn reset_sync_status(
 }
 
 #[tauri::command]
-pub fn start_tax_sync_worker(manager: State<'_, TaxSyncWorkerManager>) -> Result<(), String> {
-    manager.start()
+pub async fn start_tax_sync_worker(
+    db: State<'_, Database>,
+    manager: State<'_, TaxSyncWorkerManager>,
+) -> Result<(), String> {
+    manager.resume(&db).await
 }
 
 #[tauri::command]
 pub async fn stop_tax_sync_worker(manager: State<'_, TaxSyncWorkerManager>) -> Result<(), String> {
-    manager.stop_and_wait().await
+    manager.pause().await
 }
 
 #[tauri::command]
@@ -141,7 +145,12 @@ pub async fn save_sync_settings(
 ) -> Result<(), String> {
     let db = db.inner().clone();
     let saved = settings.clone();
-    run_blocking(move || db.save_sync_settings(&saved).map_err(|e| e.to_string())).await?;
+    run_blocking(move || {
+        db.save_sync_settings(&saved).map_err(|e| e.to_string())?;
+        web_receive::trim_history();
+        Ok(())
+    })
+    .await?;
     manager.update_settings(settings);
     Ok(())
 }

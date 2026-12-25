@@ -4,6 +4,8 @@
 //! Tin đầu tiên phải là `hello` kèm mã số thuế; kết nối chỉ đọc được dữ liệu
 //! của mã số thuế đó. Tray chủ động gửi `statsChanged` khi số liệu đổi và
 //! `saveInvoices` khi cần web lưu hóa đơn; web trả lời bằng `saveResult`.
+//! `receiveSupplier` nhận hóa đơn từ nhà cung cấp, tiến độ báo bằng `supplierSync`;
+//! `loginSupplier` chỉ đăng nhập, `logoutSupplier` đăng xuất, tài khoản đang đăng nhập báo bằng `supplierSession`.
 //! `activity` kèm các tác vụ đang chạy được gửi khi vừa kết nối và mỗi khi đổi.
 
 pub mod hub;
@@ -32,6 +34,7 @@ use vaone_tax_sync::{
 };
 
 use crate::commands::system::run_blocking;
+use crate::services::other_invoice::web_receive;
 use crate::services::progress_store::ProgressStore;
 use crate::services::worker_manage::TaxSyncWorkerManager;
 use crate::state::{APP_HANDLE, WEB_APPS_MENU};
@@ -339,6 +342,7 @@ async fn hello(
     *session = Some(new_session.clone());
     connections_changed();
     notify_activity(&new_session.tax_code);
+    web_receive::resend(&new_session.hub, &new_session.tax_code, &new_session.store_code);
 
     let stats = run_blocking(move || Ok(new_session.stats()))
         .await
@@ -383,6 +387,55 @@ impl Session {
                 navigate_to_route("/dashboard");
                 Ok(Value::Null)
             }
+            "receiveSupplier" => {
+                let request: web_receive::OpenRequest = parse(data)?;
+                request
+                    .validate()
+                    .map_err(|e| ApiError::new("BAD_REQUEST", e))?;
+                if !request.supported() {
+                    return Err(ApiError::new("NOT_SUPPORTED", "Chưa hỗ trợ nhà cung cấp này"));
+                }
+                if web_receive::is_running(&self.tax_code, &self.store_code) {
+                    return Err(ApiError::new("BUSY", "Đang nhận hóa đơn từ nhà cung cấp"));
+                }
+                web_receive::receive(&self.tax_code, &self.store_code, request)
+                    .map_err(|e| ApiError::new("STARTING", e))?;
+                Ok(Value::Null)
+            }
+            // Đăng nhập lại hoặc đổi tài khoản nhà cung cấp.
+            "loginSupplier" => {
+                let request: web_receive::LoginRequest = parse(data)?;
+                request
+                    .validate()
+                    .map_err(|e| ApiError::new("BAD_REQUEST", e))?;
+                if web_receive::is_running(&self.tax_code, &self.store_code) {
+                    return Err(ApiError::new("BUSY", "Đang nhận hóa đơn từ nhà cung cấp"));
+                }
+                web_receive::login(&self.tax_code, &self.store_code, request)
+                    .map_err(|e| ApiError::new("STARTING", e))?;
+                Ok(Value::Null)
+            }
+            "logoutSupplier" => {
+                if web_receive::is_running(&self.tax_code, &self.store_code) {
+                    return Err(ApiError::new("BUSY", "Đang nhận hóa đơn từ nhà cung cấp"));
+                }
+                web_receive::logout(&self.tax_code);
+                Ok(Value::Null)
+            }
+            // Người dùng bấm xem trên trang web: mở trang theo dõi của tray.
+            "openSupplierSync" => {
+                navigate_to_route("/supplier-sync");
+                Ok(Value::Null)
+            }
+            "cancelSupplier" => {
+                web_receive::cancel(&self.tax_code, &self.store_code);
+                Ok(Value::Null)
+            }
+            "retrySupplier" => {
+                web_receive::retry(&self.tax_code, &self.store_code)
+                    .map_err(|e| ApiError::new("BAD_REQUEST", e))?;
+                Ok(Value::Null)
+            }
             "pullInvoices" => self.pull(parse(data)?),
             "markResult" => self.mark(parse(data)?),
             _ => Err(ApiError::new("BAD_REQUEST", format!("Không hỗ trợ {kind}"))),
@@ -407,7 +460,7 @@ impl Session {
 
     pub(crate) fn stats(&self) -> Result<Value, ApiError> {
         let Some(account) = self.account()? else {
-            return Ok(json!({ "found": false }));
+            return Ok(json!({ "found": false, "suppliers": web_receive::SUPPLIERS }));
         };
         let db = self.invoice_db()?;
         let counts: InvoiceCounts = db.get_invoice_counts().map_err(internal)?;
@@ -427,6 +480,7 @@ impl Session {
 
         Ok(json!({
             "found": true,
+            "suppliers": web_receive::SUPPLIERS,
             "enabled": account.enabled,
             "autoSync": account.auto_sync,
             "typeApp": account.type_app,

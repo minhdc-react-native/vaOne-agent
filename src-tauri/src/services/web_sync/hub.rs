@@ -20,6 +20,18 @@ const SAVE_TIMEOUT: Duration = Duration::from_secs(120);
 
 const WEB_CLOSED: &str = "Trang web vaShop đã đóng";
 
+/// Web đã nhận lô nhưng không lưu được, khác với lỗi kết nối tới trang web.
+#[derive(Debug)]
+pub struct SaveRejected(pub String);
+
+impl std::fmt::Display for SaveRejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Web lưu hóa đơn thất bại: {}", self.0)
+    }
+}
+
+impl std::error::Error for SaveRejected {}
+
 pub const TYPE_APP_SHOP: &str = "vaShop";
 
 struct Client {
@@ -202,6 +214,14 @@ impl WebSyncHub {
         }
     }
 
+    /// Gửi một tin tới mọi tab đang mở đúng cửa hàng này.
+    pub fn send_to_store(&self, tax_code: &str, store_code: &str, message: &Value) {
+        let message = message.to_string();
+        for client in self.lock().clients.iter().filter(|c| is_app(c, tax_code, store_code)) {
+            let _ = client.tx.send(message.clone());
+        }
+    }
+
     pub fn has_client(&self, tax_code: &str) -> bool {
         self.lock().clients.iter().any(|c| c.tax_code == tax_code)
     }
@@ -261,7 +281,7 @@ impl WebSyncHub {
 
         match tokio::time::timeout(SAVE_TIMEOUT, result).await {
             Ok(Ok(Ok(()))) => Ok(()),
-            Ok(Ok(Err(error))) => Err(anyhow!("Web lưu hóa đơn thất bại: {error}")),
+            Ok(Ok(Err(error))) => Err(SaveRejected(error).into()),
             Ok(Err(_)) => Err(anyhow!("Trang web vaShop đã đóng khi đang lưu hóa đơn")),
             Err(_) => {
                 self.lock().waiting.remove(&request_id);

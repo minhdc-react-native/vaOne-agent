@@ -11,7 +11,7 @@ interface DateInputProps {
     onChange?: (value?: string | null) => void;
     label?: string;
     tooltipLabel?: { title?: string, subTitle?: string, content?: ReactNode };
-    labelPosition?: "top" | "left" | "right";
+    labelPosition?: "top" | "left" | "right" | "border";
     labelClassName?: string;
     labelWidth?: number;
     width?: number;
@@ -186,7 +186,7 @@ export const DateInput = forwardRef<
                     onKeyDown={onKeyDown}
                     labelPosition={labelPosition}
                 />
-                <div className="absolute bottom-1.5 right-0">
+                <div className={clsx("absolute right-0", labelPosition === "border" ? "bottom-2" : "bottom-1.5")}>
                     <IconLucide name="CalendarDays" size={16}
                         className="mx-1 hover:cursor-pointer text-primary opacity-60"
                         onClick={() => !disabled && onOpenChange("date")} />

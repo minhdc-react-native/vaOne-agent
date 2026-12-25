@@ -11,9 +11,9 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import clsx from "clsx";
 import { NavRail } from "./NavRail";
 type IWindowName = 'splash' | 'report' | 'settings' | 'loginTct' | 'getInvoiceTct' | 'loginMInvoice' |
-    'loginSaveInvoice' | 'loginEmpty' | 'blank' | 'update' | 'quit' | 'taxConfig' | 'historyInvoice' | 'progressTask' | 'dashboard' | 'webApps';
+    'loginSaveInvoice' | 'loginEmpty' | 'blank' | 'update' | 'quit' | 'taxConfig' | 'historyInvoice' | 'progressTask' | 'dashboard' | 'webApps' | 'supplierSync';
 
-const SHELL_PAGES: IWindowName[] = ['dashboard', 'taxConfig', 'historyInvoice', 'webApps', 'settings'];
+const SHELL_PAGES: IWindowName[] = ['dashboard', 'taxConfig', 'historyInvoice', 'webApps', 'supplierSync', 'settings'];
 
 export interface IWindowConfig {
     name: IWindowName;

@@ -32,12 +32,21 @@ pub async fn get_tax_accounts(
     run_blocking(move || db.get_tax_accounts().map_err(|e| e.to_string())).await
 }
 
+/// Tài khoản đã lưu xong nên lỗi ở đây chỉ ghi log.
+async fn follow_accounts(manager: &TaxSyncWorkerManager, db: &Database) {
+    if let Err(e) = manager.follow_accounts(db).await {
+        eprintln!("[tax-sync] Không cập nhật được trạng thái dịch vụ: {e}");
+    }
+}
+
 #[tauri::command]
 pub async fn create_tax_account(
     input: TaxAccountInput,
     db: tauri::State<'_, Database>,
     invoice_manager: tauri::State<'_, InvoiceDatabaseManager>,
+    manager: State<'_, TaxSyncWorkerManager>,
 ) -> std::result::Result<TaxAccount, String> {
+    let account_db = db.inner().clone();
     let db = db.inner().clone();
     let invoice_manager = invoice_manager.inner().clone();
     let new_tax_code = input.tax_code.trim().to_string();
@@ -65,6 +74,7 @@ pub async fn create_tax_account(
     })
     .await;
     web_sync::notify_changed(&new_tax_code);
+    follow_accounts(&manager, &account_db).await;
     result
 }
 
@@ -82,6 +92,7 @@ pub async fn update_tax_account(
         .update_tax_account(&tax_code, &input)
         .map_err(|e| e.to_string())?;
     web_sync::notify_changed(&tax_code);
+    follow_accounts(&manager, &db).await;
 
     if should_logout {
         app_logout(account.clone(), db.inner().clone()).await?;
@@ -106,6 +117,7 @@ pub async fn update_auto_sync(
         .update_auto_sync(&tax_code, &enabled, &auto_sync)
         .map_err(|e| e.to_string())?;
     web_sync::notify_changed(&tax_code);
+    follow_accounts(&manager, &db).await;
     if enabled && auto_sync {
         // Vừa bật: đẩy ngay hóa đơn đang chờ, không đợi hóa đơn mới.
         manager.notify_upload();
@@ -152,8 +164,10 @@ async fn app_logout(account: TaxAccount, db: Database) -> Result<(), String> {
 pub async fn delete_tax_account(
     db: State<'_, Database>,
     invoice_manager: State<'_, InvoiceDatabaseManager>,
+    manager: State<'_, TaxSyncWorkerManager>,
     tax_code: String,
 ) -> Result<(), String> {
+    let account_db = db.inner().clone();
     let db = db.inner().clone();
     let invoice_manager = invoice_manager.inner().clone();
     let deleted_tax_code = tax_code.clone();
@@ -176,6 +190,7 @@ pub async fn delete_tax_account(
     })
     .await;
     web_sync::notify_changed(&deleted_tax_code);
+    follow_accounts(&manager, &account_db).await;
     result
 }
 

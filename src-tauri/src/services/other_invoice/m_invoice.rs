@@ -5,6 +5,8 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use super::supplier_login::M_SMI_HOST;
+use super::upload_format::take;
 use crate::services::local_server::types::SourceInvoice;
 use crate::services::update::update_progress;
 
@@ -12,6 +14,54 @@ fn format_date(date: &str) -> String {
     NaiveDate::parse_from_str(date, "%Y-%m-%d")
         .map(|d| d.format("%d/%m/%Y").to_string())
         .unwrap_or_else(|_| date.to_string()) // nếu parse lỗi thì trả về chuỗi gốc
+}
+
+/// Một trang danh sách hóa đơn (trang đầu là 0). Hết hóa đơn thì trả về rỗng.
+pub(super) async fn fetch_m_page(
+    host: &str,
+    invoice_type: u8,
+    from_date: &str,
+    to_date: &str,
+    token: Option<&str>,
+    delay: Option<u64>,
+    tax_code: &str,
+    page: usize,
+) -> Result<Vec<Value>, String> {
+    let purchase = matches!(invoice_type, 1 | 3);
+    let mut params: HashMap<String, Value> = HashMap::from([
+        ("size".to_string(), json!(50)),
+        ("page".to_string(), json!(page + 1)),
+        (
+            "invoiceType".to_string(),
+            json!(if purchase {
+                "INPUT_ELECTRONIC_INVOICE"
+            } else {
+                "OUTPUT_ELECTRONIC_INVOICE"
+            }),
+        ),
+        (
+            "invoiceReleaseDateFrom".to_string(),
+            json!(format_date(from_date)),
+        ),
+        (
+            "invoiceReleaseDateTo".to_string(),
+            json!(format_date(to_date)),
+        ),
+        (
+            if purchase { "buyerTaxNo" } else { "sellerTaxNo" }.to_string(),
+            json!(tax_code),
+        ),
+    ]);
+    if matches!(invoice_type, 3 | 4) {
+        params.insert("khhdon".to_string(), json!("M"));
+    }
+    let headers = token.map(|t| HashMap::from([("apiToken".to_string(), t.to_string())]));
+    let url = format!("{host}/api/qlhd-api/invoices");
+    let mut res: Value = crate::api::http::get(&url, None, delay, headers, Some(params)).await?;
+    Ok(match take(&mut res, "listInvoice") {
+        Value::Array(items) => items,
+        _ => Vec::new(),
+    })
 }
 
 async fn fetch_m_invoices(
@@ -24,68 +74,25 @@ async fn fetch_m_invoices(
     tax_code: String,
 ) -> Result<Vec<Value>, String> {
     let mut result = Vec::new();
-    let page_size: i32 = 50;
-    let mut current_page = 1;
-    let mut headers = HashMap::new();
-    if let Some(token) = token {
-        headers.insert("apiToken".to_string(), token);
-    }
+    let mut page = 0;
 
-    let mut map: HashMap<String, Value> = HashMap::new();
-
-    map.insert("size".to_string(), json!(page_size));
-    map.insert(
-        "invoiceType".to_string(),
-        json!(if invoice_type == 1 {
-            "INPUT_ELECTRONIC_INVOICE"
-        } else {
-            "OUTPUT_ELECTRONIC_INVOICE"
-        }),
-    );
-    map.insert(
-        "invoiceReleaseDateFrom".to_string(),
-        json!(format_date(&from_date)),
-    );
-    map.insert(
-        "invoiceReleaseDateTo".to_string(),
-        json!(format_date(&to_date)),
-    );
-
-    if invoice_type == 1 || invoice_type == 3 {
-        map.insert("buyerTaxNo".to_string(), json!(tax_code));
-    } else {
-        map.insert("sellerTaxNo".to_string(), json!(tax_code));
-    }
-
-    if invoice_type == 3 || invoice_type == 4 {
-        map.insert("khhdon".to_string(), json!("M"));
-    }
-
-    let url = format!("https://qlhd.minvoice.com.vn/api/qlhd-api/invoices");
-
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            break;
-        }
-
-        map.insert("page".to_string(), json!(current_page));
-
-        let param: Option<HashMap<String, Value>> = Some(map.clone());
-
-        let res: Value =
-            crate::api::http::get(&url, None, delay, Some(headers.clone()), param).await?;
-
-        let Some(items) = res["listInvoice"].as_array() else {
-            break;
-        };
-
+    while !cancel.load(Ordering::Relaxed) {
+        let items = fetch_m_page(
+            M_SMI_HOST,
+            invoice_type,
+            &from_date,
+            &to_date,
+            token.as_deref(),
+            delay,
+            &tax_code,
+            page,
+        )
+        .await?;
         if items.is_empty() {
             break;
         }
-
-        result.extend(items.iter().cloned());
-
-        current_page += 1;
+        result.extend(items);
+        page += 1;
     }
 
     result.sort_by(|a, b| {
