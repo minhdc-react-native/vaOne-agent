@@ -11,6 +11,7 @@ import { DailyChart } from "../features/DailyChart";
 import { ServiceStatus, TaskList } from "../features/ServiceStatus";
 import { hasAuthError, sumDaily, sumTotals, useOverview } from "../hook/useOverview";
 import type { IOverviewAccount } from "../service/overviewService";
+import type { IInvoiceRouteState } from "../service/syncInvoicesService";
 import { formatAgo, formatNumber } from "../lib/utils";
 
 const Card = ({ className, children }: { className?: string; children: ReactNode }) => (
@@ -35,6 +36,8 @@ interface Issue {
     text: string;
     action: string;
     route: string;
+    /** Bộ lọc mở sẵn ở trang Hóa đơn. */
+    state?: IInvoiceRouteState;
 }
 
 function issuesOf(accounts: IOverviewAccount[]): Issue[] {
@@ -47,11 +50,20 @@ function issuesOf(accounts: IOverviewAccount[]): Issue[] {
         if (a.auth_error) auth.push({ ...account, key: `${a.tax_code}:tax`, text: `Cơ quan thuế: ${a.auth_error}` });
         if (a.app_auth_error) auth.push({ ...account, key: `${a.tax_code}:app`, text: `${a.type_app}: ${a.app_auth_error}` });
         if (a.read_error) data.push({ ...invoices, key: `${a.tax_code}:read`, text: a.read_error });
-        const failed = [
-            a.counts.failed_detail > 0 && `${formatNumber(a.counts.failed_detail)} lỗi lấy chi tiết`,
-            a.counts.failed_upload > 0 && `${formatNumber(a.counts.failed_upload)} lỗi đẩy lên ${a.type_app}`,
-        ].filter(Boolean);
-        if (failed.length) data.push({ ...invoices, key: `${a.tax_code}:inv`, text: failed.join(", ") });
+        // Hai loại lỗi cần hai bộ lọc khác nhau nên tách thành hai dòng.
+        if (a.counts.failed_detail > 0) data.push({
+            ...invoices,
+            key: `${a.tax_code}:detail`,
+            text: `${formatNumber(a.counts.failed_detail)} lỗi lấy chi tiết`,
+            state: { filters: { detail_status: "failed" } },
+        });
+        // Lỗi đẩy chỉ tính trên hóa đơn đã có chi tiết, giống cách backend đếm.
+        if (a.counts.failed_upload > 0) data.push({
+            ...invoices,
+            key: `${a.tax_code}:upload`,
+            text: `${formatNumber(a.counts.failed_upload)} lỗi đẩy lên ${a.type_app}`,
+            state: { filters: { detail_status: "completed", upload_status: "failed" } },
+        });
     }
     return [...auth, ...data];
 }
@@ -214,7 +226,7 @@ export default function Dashboard() {
                                                     <div className="truncate font-medium" title={issue.title}>{issue.title}</div>
                                                     <div className="line-clamp-2 text-xs text-muted-foreground" title={issue.text}>{issue.text}</div>
                                                 </div>
-                                                <Button variant="ghost" className="h-6 px-2" onClick={() => navigate(issue.route)}>{issue.action}</Button>
+                                                <Button variant="ghost" className="h-6 px-2" onClick={() => navigate(issue.route, { state: issue.state })}>{issue.action}</Button>
                                             </li>
                                         ))}
                                     </ul>

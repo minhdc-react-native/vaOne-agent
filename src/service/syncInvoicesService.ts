@@ -81,6 +81,11 @@ export interface ISyncInvoiceFilters {
     upload_status?: InvoiceStatus;
 }
 
+/** State khi điều hướng tới /history-invoice: thay toàn bộ bộ lọc mặc định, không có ngày là mọi thời gian. */
+export interface IInvoiceRouteState {
+    filters?: ISyncInvoiceFilters;
+}
+
 export interface ISyncInvoiceParams extends ISyncInvoiceFilters {
     page: number;
     page_size: number;

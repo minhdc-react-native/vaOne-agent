@@ -7,6 +7,7 @@ import {
     useResetSyncStatus,
 } from "../hook/useSyncInvoices";
 import type {
+    IInvoiceRouteState,
     ISyncInvoiceFilters,
     ISyncConfig,
     ISyncInvoice,
@@ -14,7 +15,7 @@ import type {
 } from "../service/syncInvoicesService";
 import { useTaxAccounts } from "../hook/useTaxAccounts";
 import StatusBadge from "../components/StatusBadge";
-import { useParams } from "react-router-dom";
+import { useLocation, useParams } from "react-router-dom";
 import AppWindow, { IWindowConfig } from "../components/AppWindow";
 import { ComboPopup } from "../components/Select/ComboPopup";
 import { InvoiceDateRange, isRangeReversed, type DateRange } from "./InvoiceDateRange";
@@ -160,6 +161,7 @@ function SyncOption({ title, description, help, checked, disabled, danger, onCha
 export function TaxInvoiceManager() {
 
     const { taxCode } = useParams<{ taxCode: string }>();
+    const routeState = useLocation().state as IInvoiceRouteState | null;
 
     const [taxCodeSelect, setTaxCodeSelect] = useState(taxCode);
 
@@ -196,7 +198,7 @@ export function TaxInvoiceManager() {
     const [localError, setLocalError] = useState<string | null>(null);
 
     const [filters, setFilters] = useState<ISyncInvoiceFilters>({
-        ...initialFilters,
+        ...(routeState?.filters ?? initialFilters),
         tax_code: taxCodeSelect,
     });
 
