@@ -1,8 +1,10 @@
 mod error;
 mod model;
+mod paper;
 mod state;
 pub use error::*;
 pub use model::*;
+pub use paper::{AUTO_PAPER, Paper, pdf_papers};
 pub use state::init_pdfium;
 pub use state::*;
 
@@ -52,4 +54,18 @@ pub fn print_pdf(options: PrintOptions, pdf_path: &str) -> Result<i32> {
 
     #[allow(unreachable_code)]
     Err(PrinterError::Message("Unsupported platform".into()))
+}
+
+/// Sau khi gửi lệnh in: chờ vài giây xem hệ thống có liên lạc được với máy in không.
+/// `false`: lệnh vẫn nằm trong hàng đợi, tự in khi máy in kết nối lại.
+/// Windows báo máy in ngoại tuyến ngay trong `print_pdf` nên không cần chờ.
+pub fn wait_until_connected(printer: Option<&str>) -> bool {
+    #[cfg(target_os = "macos")]
+    return macos::wait_until_connected(printer);
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = printer;
+        true
+    }
 }

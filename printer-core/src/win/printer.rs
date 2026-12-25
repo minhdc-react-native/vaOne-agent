@@ -1,5 +1,6 @@
 use super::gdi::GdiPrinter;
 use super::printer_status::get_printer_status;
+use crate::paper::{AUTO_PAPER, Paper, no_page_error, parse_page_ranges, place_page};
 use crate::{PDFIUM_PATH, PrintOptions, PrinterError, PrinterInfo, Result};
 use pdfium_render::prelude::*;
 use std::ptr::null_mut;
@@ -163,12 +164,15 @@ pub fn print_pdf(options: PrintOptions, pdf_path: &str) -> Result<i32> {
     let selected_pages = parse_page_ranges(options.page_ranges.as_deref(), page_count)?;
 
     if selected_pages.is_empty() {
-        return Err(PrinterError::Message(
-            "Dải trang không khớp trang nào trong PDF.".into(),
-        ));
+        return Err(no_page_error());
     }
 
-    let mut printer = GdiPrinter::new(&printer_name, options.paper.as_deref(), options.duplex)?;
+    // Khổ "auto": đặt giấy theo kích thước từng trang ngay trước khi in trang đó.
+    let auto_paper = options.paper.as_deref() == Some(AUTO_PAPER);
+    let fixed_paper = options.paper.as_deref().filter(|_| !auto_paper);
+
+    let mut printer = GdiPrinter::new(&printer_name, fixed_paper, options.duplex)?;
+    let mut current_paper: Option<Paper> = None;
 
     let (dpi_x, dpi_y) = printer.dpi();
 
@@ -226,9 +230,20 @@ pub fn print_pdf(options: PrintOptions, pdf_path: &str) -> Result<i32> {
                 )
                 .map_err(|e| PrinterError::Message(e.to_string()))?;
 
+            let dest = if auto_paper {
+                let paper = Paper::from_points(page_width_pt, page_height_pt);
+                if current_paper.as_ref() != Some(&paper) {
+                    printer.set_paper(&paper)?;
+                    current_paper = Some(paper);
+                }
+                place_page((dest_width, dest_height), &printer.print_area())
+            } else {
+                (0, 0, dest_width, dest_height)
+            };
+
             printer.start_page()?;
 
-            printer.print_bitmap_scaled(&bitmap, dest_width, dest_height)?;
+            printer.print_bitmap_scaled(&bitmap, dest)?;
 
             printer.end_page()?;
         }
@@ -239,72 +254,4 @@ pub fn print_pdf(options: PrintOptions, pdf_path: &str) -> Result<i32> {
     println!("========================================");
 
     Ok(0)
-}
-
-fn parse_page_ranges(
-    page_ranges: Option<&str>,
-    page_count: usize,
-) -> Result<Vec<usize>> {
-    let Some(page_ranges) = page_ranges else {
-        return Ok((0..page_count).collect());
-    };
-
-    let mut pages = Vec::new();
-
-    for part in page_ranges.split(',') {
-        let part = part.trim();
-
-        if part.is_empty() {
-            continue;
-        }
-
-        if let Some((start, end)) = part.split_once('-') {
-            let start: usize = start
-                .trim()
-                .parse()
-                .map_err(|_| PrinterError::Message(format!("Invalid page range: {}", part)))?;
-
-            let end: usize = end
-                .trim()
-                .parse()
-                .map_err(|_| PrinterError::Message(format!("Invalid page range: {}", part)))?;
-
-            if start == 0 || end == 0 || start > end {
-                return Err(PrinterError::Message(format!(
-                    "Invalid page range: {}",
-                    part
-                )));
-            }
-
-            if start > page_count {
-                continue;
-            }
-
-            let end = end.min(page_count);
-
-            for page in start..=end {
-                pages.push(page - 1);
-            }
-        } else {
-            let page: usize = part
-                .parse()
-                .map_err(|_| PrinterError::Message(format!("Invalid page number: {}", part)))?;
-
-            if page == 0 {
-                return Err(PrinterError::Message(format!(
-                    "Invalid page number: {}",
-                    part
-                )));
-            }
-
-            if page <= page_count {
-                pages.push(page - 1);
-            }
-        }
-    }
-
-    pages.sort_unstable();
-    pages.dedup();
-
-    Ok(pages)
 }

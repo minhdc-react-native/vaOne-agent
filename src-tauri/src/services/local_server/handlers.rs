@@ -6,6 +6,7 @@ use crate::api::http::wait;
 use crate::auth::token_manager::TokenManager;
 use crate::models::system::PrintResponse;
 use crate::models::system::SyncTokenRequest;
+use crate::services::ws::server::request_origin;
 use crate::state::APP_HANDLE;
 use crate::state::APP_STATE;
 use crate::state::CURRENT_ROUTE;
@@ -64,8 +65,12 @@ pub async fn message(Json(req): Json<MessageRequest>) -> Json<PingResponse> {
     Json(PingResponse { success: true })
 }
 
-pub async fn sync_token(Json(req): Json<SyncTokenRequest>) -> impl IntoResponse {
-    TokenManager::sync(&req.tenant_id, req.token, Some(req.auth));
+pub async fn sync_token(
+    headers: HeaderMap,
+    Json(req): Json<SyncTokenRequest>,
+) -> impl IntoResponse {
+    let origin = request_origin(&headers);
+    TokenManager::sync(&req.tenant_id, origin.clone(), req.token, req.auth);
 
     let (source, username, tax_code) = APP_STATE
         .get()
@@ -74,6 +79,7 @@ pub async fn sync_token(Json(req): Json<SyncTokenRequest>) -> impl IntoResponse 
             state
                 .tenants
                 .get(&req.tenant_id)
+                .filter(|tenant| tenant.origin == origin)
                 .and_then(|tenant| tenant.info_login.as_ref())
                 .map(|login| {
                     (

@@ -49,6 +49,8 @@ pub struct AuthConfig {
 
 #[derive(Debug, Clone, Default)]
 pub struct TenantState {
+    /// Trang web đã nộp token; chỉ trang này nhận sự kiện của tenant.
+    pub origin: Option<String>,
     pub token: Option<TokenState>,
     pub auth: Option<AuthConfig>,
     pub sync: SyncState,

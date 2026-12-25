@@ -196,6 +196,33 @@ impl Database {
         Ok(())
     }
 
+    /// Bỏ token cơ quan thuế đã bị từ chối. Chỉ bỏ đúng token đó, vì luồng
+    /// khác có thể vừa đăng nhập lại và lưu token mới.
+    pub fn clear_rejected_token(&self, tax_code: &str, token: &str) -> Result<()> {
+        self.connect()?
+            .execute(
+                "UPDATE tax_accounts
+                 SET token = NULL, token_expires_at = NULL, updated_at = CURRENT_TIMESTAMP
+                 WHERE tax_code = ?1 AND token = ?2",
+                params![tax_code, token],
+            )
+            .map_err(db_error)?;
+        Ok(())
+    }
+
+    /// Như trên cho token ứng dụng; giữ refresh token để xin token mới.
+    pub fn clear_rejected_app_token(&self, tax_code: &str, token: &str) -> Result<()> {
+        self.connect()?
+            .execute(
+                "UPDATE tax_accounts
+                 SET app_token = NULL, app_token_expires_at = NULL, updated_at = CURRENT_TIMESTAMP
+                 WHERE tax_code = ?1 AND app_token = ?2",
+                params![tax_code, token],
+            )
+            .map_err(db_error)?;
+        Ok(())
+    }
+
     pub fn set_auth_failure(&self, tax_code: &str, error: &str) -> Result<bool> {
         let conn = self.connect()?;
 

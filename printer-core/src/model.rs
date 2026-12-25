@@ -16,7 +16,7 @@ pub struct PrinterInfo {
     pub is_default: bool,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PrintOptions {
     /// None = máy in mặc định
@@ -24,6 +24,7 @@ pub struct PrintOptions {
     pub copies: Option<u32>,
     pub duplex: Option<bool>,
     pub color: Option<bool>,
+    /// Tên khổ (A4, A5...), hoặc "auto" để chọn theo kích thước từng trang PDF.
     pub paper: Option<String>,
     pub landscape: Option<bool>,
     pub page_ranges: Option<String>,

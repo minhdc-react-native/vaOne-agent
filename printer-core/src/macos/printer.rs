@@ -1,6 +1,8 @@
+use crate::paper::{AUTO_PAPER, pdf_papers, split_by_paper};
 use crate::{PrintOptions, PrinterError, PrinterInfo, PrinterStatus, Result};
 use libc::{c_char, c_int, c_void};
 use std::ffi::{CStr, CString};
+use std::time::{Duration, Instant};
 
 #[repr(C)]
 pub struct cups_option_t {
@@ -121,25 +123,76 @@ fn get_option(dest: &cups_dest_t, key: &str) -> Option<String> {
 
 pub fn print_pdf(options: PrintOptions, pdf_path: &str) -> Result<i32> {
     println!("option={:#?}", options);
-    unsafe {
-        let printer_name = match options.printer {
-            Some(printer) => printer,
-            None => get_default_printer_id()?,
-        };
-        let status = get_printer_status(&printer_name)?;
-        println!("status printer={:#?}", status);
-        if status.has_error {
-            return Err(PrinterError::Message(if !status.messages.is_empty() {
-                status.messages.join(", ")
-            } else if !status.accepting {
-                "Máy in hiện không nhận lệnh in.".into()
-            } else if status.state == 5 {
-                "Máy in đang tạm dừng.".into()
-            } else {
-                "Máy in đang gặp lỗi.".into()
-            }));
-        }
+    let printer_name = match &options.printer {
+        Some(printer) => printer.clone(),
+        None => get_default_printer_id()?,
+    };
+    let status = get_printer_status(&printer_name)?;
+    println!("status printer={:#?}", status);
+    if status.has_error {
+        return Err(PrinterError::Message(if !status.messages.is_empty() {
+            status.messages.join(", ")
+        } else if !status.accepting {
+            "Máy in hiện không nhận lệnh in.".into()
+        } else if status.state == 5 {
+            "Máy in đang tạm dừng.".into()
+        } else {
+            "Máy in đang gặp lỗi.".into()
+        }));
+    }
 
+    if options.paper.as_deref() != Some(AUTO_PAPER) {
+        return submit(&printer_name, options, pdf_path);
+    }
+
+    let pdf = std::fs::read(pdf_path).map_err(|e| PrinterError::Message(e.to_string()))?;
+    let mut job_id = 0;
+    for job in split_by_paper(&options, &pdf_papers(&pdf)?)? {
+        job_id = submit(&printer_name, job, pdf_path)?;
+    }
+    Ok(job_id)
+}
+
+/// Đủ để CUPS khởi động lệnh in và báo trạng thái kết nối.
+const CONNECT_MIN_WAIT: Duration = Duration::from_secs(2);
+/// Máy in mạng đang ngủ có thể mất vài giây mới trả lời.
+const CONNECT_MAX_WAIT: Duration = Duration::from_secs(8);
+
+/// CUPS nhận lệnh in cả khi không thấy máy in, nên phải xem trạng thái sau khi gửi.
+/// Không từ chối trước khi in: CUPS chỉ cập nhật trạng thái này khi có lệnh in chạy,
+/// máy in đã bật lại vẫn có thể còn ghi là ngoại tuyến.
+pub fn wait_until_connected(printer: Option<&str>) -> bool {
+    let Some(printer) = printer
+        .map(str::to_owned)
+        .or_else(|| get_default_printer_id().ok())
+    else {
+        return true;
+    };
+    let start = Instant::now();
+    std::thread::sleep(CONNECT_MIN_WAIT);
+    loop {
+        match get_printer_status(&printer) {
+            Ok(status) if is_unreachable(&status.reasons) => {}
+            // Không đọc được trạng thái thì không kết luận là mất kết nối
+            _ => return true,
+        }
+        if start.elapsed() >= CONNECT_MAX_WAIT {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// Khác `is_error_reason`: tính cả "offline-report", là cách macOS báo không tìm thấy máy in.
+fn is_unreachable(reasons: &[String]) -> bool {
+    reasons
+        .iter()
+        .any(|r| matches!(reason_base(r), "offline" | "connecting-to-device"))
+}
+
+/// Gửi một lệnh in tới CUPS.
+fn submit(printer_name: &str, options: PrintOptions, pdf_path: &str) -> Result<i32> {
+    unsafe {
         let printer =
             CString::new(printer_name).map_err(|e| PrinterError::Message(e.to_string()))?;
 
@@ -369,4 +422,29 @@ fn is_error_reason(reason: &str) -> bool {
             | "toner-empty"
             | "marker-supply-empty"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offline_report_means_unreachable() {
+        let reasons = |text: &str| text.split(',').map(String::from).collect::<Vec<_>>();
+        // Trạng thái thật của máy HP khi không có trên mạng
+        assert!(is_unreachable(&reasons(
+            "toner-low-warning,offline-report,connecting-to-device"
+        )));
+        assert!(!is_unreachable(&reasons("toner-low-warning")));
+        assert!(!is_unreachable(&reasons("none")));
+    }
+
+    /// Chỉ đọc trạng thái máy in mặc định, không in: cargo test -- --ignored --nocapture
+    #[test]
+    #[ignore = "phụ thuộc máy in của máy đang chạy"]
+    fn default_printer_connection() {
+        let printer = get_default_printer_id().unwrap();
+        println!("reasons={:?}", get_printer_status(&printer).unwrap().reasons);
+        println!("connected={}", wait_until_connected(None));
+    }
 }

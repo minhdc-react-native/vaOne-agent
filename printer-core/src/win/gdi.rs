@@ -1,3 +1,4 @@
+use crate::paper::{Paper, PrintArea};
 use crate::{PrinterError, Result};
 
 use pdfium_render::prelude::*;
@@ -6,11 +7,12 @@ use std::{ffi::c_void, mem::size_of};
 
 use windows::{
     Win32::Graphics::Gdi::{
-        BITMAPINFO, BITMAPINFOHEADER, CreateDCW, DEVMODEW, DIB_RGB_COLORS, DM_DUPLEX, DM_PAPERSIZE,
-        DMDUP_SIMPLEX, DMDUP_VERTICAL, DMPAPER_A2, DMPAPER_A3, DMPAPER_A4, DMPAPER_A5, DMPAPER_A6,
-        DMPAPER_LEGAL, DMPAPER_LETTER, DeleteDC, GetDeviceCaps, HDC, HORZRES, LOGPIXELSX,
-        LOGPIXELSY, PHYSICALHEIGHT, PHYSICALOFFSETX, PHYSICALOFFSETY, PHYSICALWIDTH, SRCCOPY,
-        StretchDIBits, VERTRES,
+        BITMAPINFO, BITMAPINFOHEADER, CreateDCW, DEVMODEW, DIB_RGB_COLORS, DM_DUPLEX,
+        DM_IN_BUFFER, DM_ORIENTATION, DM_PAPERLENGTH, DM_PAPERSIZE, DM_PAPERWIDTH, DMDUP_SIMPLEX, DMDUP_VERTICAL,
+        DMORIENT_LANDSCAPE, DMORIENT_PORTRAIT, DMPAPER_A2, DMPAPER_A3, DMPAPER_A4, DMPAPER_A5,
+        DMPAPER_A6, DMPAPER_LEGAL, DMPAPER_LETTER, DMPAPER_USER, DeleteDC, GetDeviceCaps, HDC,
+        HORZRES, LOGPIXELSX, LOGPIXELSY, PHYSICALHEIGHT, PHYSICALOFFSETX, PHYSICALOFFSETY,
+        PHYSICALWIDTH, ResetDCW, SRCCOPY, StretchDIBits, VERTRES,
     },
     Win32::Graphics::Printing::{
         ClosePrinter, DocumentPropertiesW, OpenPrinterW, PRINTER_ACCESS_USE, PRINTER_DEFAULTSW,
@@ -47,6 +49,9 @@ fn to_wide(value: &str) -> Vec<u16> {
 pub struct GdiPrinter {
     hdc: HDC,
     printer_name: String,
+
+    /// Cấu hình đang dùng, giữ lại để đổi khổ giấy giữa các trang.
+    devmode: Vec<u8>,
 
     dpi_x: i32,
     dpi_y: i32,
@@ -150,6 +155,7 @@ impl GdiPrinter {
             Ok(Self {
                 hdc,
                 printer_name: printer_name.to_string(),
+                devmode,
 
                 dpi_x,
                 dpi_y,
@@ -166,6 +172,49 @@ impl GdiPrinter {
                 document_started: false,
                 page_started: false,
             })
+        }
+    }
+
+    /// Đổi khổ giấy cho các trang tiếp theo. Chỉ gọi được giữa hai trang.
+    pub fn set_paper(&mut self, paper: &Paper) -> Result<()> {
+        if self.page_started {
+            return Err(PrinterError::Message(
+                "Trang in hiện tại chưa được kết thúc.".into(),
+            ));
+        }
+
+        unsafe {
+            apply_paper(&mut *(self.devmode.as_mut_ptr() as *mut DEVMODEW), paper)?;
+            self.devmode = validate_devmode(&self.printer_name, &self.devmode)?;
+
+            if ResetDCW(self.hdc, self.devmode.as_ptr() as *const DEVMODEW).is_invalid() {
+                return Err(PrinterError::Message(format!(
+                    "Máy in không nhận khổ giấy {} x {} mm.",
+                    paper.width_mm, paper.height_mm
+                )));
+            }
+
+            let caps = |index| GetDeviceCaps(Some(self.hdc), index);
+            (self.dpi_x, self.dpi_y) = (caps(LOGPIXELSX), caps(LOGPIXELSY));
+            (self.width, self.height) = (caps(HORZRES), caps(VERTRES));
+            (self.physical_width, self.physical_height) =
+                (caps(PHYSICALWIDTH), caps(PHYSICALHEIGHT));
+            (self.offset_x, self.offset_y) = (caps(PHYSICALOFFSETX), caps(PHYSICALOFFSETY));
+        }
+
+        println!(
+            "Auto paper: {:?} -> physical {} x {}",
+            paper, self.physical_width, self.physical_height
+        );
+        Ok(())
+    }
+
+    pub fn print_area(&self) -> PrintArea {
+        PrintArea {
+            dpi: self.dpi(),
+            physical: self.physical_size(),
+            printable: self.printable_size(),
+            offset: self.physical_offset(),
         }
     }
 
@@ -225,13 +274,12 @@ impl GdiPrinter {
         }
     }
 
-    /// In bitmap, để GDI scale lên kích thước đích (theo DPI máy in).
+    /// In bitmap vào vùng đích (x, y, rộng, cao) theo DPI máy in, để GDI scale.
     /// Cho phép render ở DPI thấp hơn DPI máy in để giảm bộ nhớ và spool.
     pub fn print_bitmap_scaled(
         &mut self,
         bitmap: &PdfBitmap,
-        dest_width: i32,
-        dest_height: i32,
+        (dest_x, dest_y, dest_width, dest_height): (i32, i32, i32, i32),
     ) -> Result<()> {
         if !self.page_started {
             return Err(PrinterError::Message("Chưa bắt đầu trang in.".into()));
@@ -335,9 +383,6 @@ impl GdiPrinter {
 
             // let dest_x = (self.physical_width - dest_width) / 2;
             // let dest_y = (self.physical_height - dest_height) / 2;
-
-            let dest_x = 0;
-            let dest_y = 0;
 
             println!(
                 "Physical paper: {} x {}",
@@ -517,6 +562,59 @@ unsafe fn get_printer_devmode(printer_name: PCWSTR) -> Result<Vec<u8>> {
     }
 
     Ok(buffer)
+}
+
+/// Đặt khổ giấy và hướng in theo trang PDF.
+fn apply_paper(devmode: &mut DEVMODEW, paper: &Paper) -> Result<()> {
+    if let Some(name) = paper.name {
+        set_paper(devmode, name)?;
+        devmode.dmFields &= !(DM_PAPERWIDTH | DM_PAPERLENGTH);
+    } else {
+        // Đơn vị 0,1 mm.
+        let tenths = |mm: u32| (mm * 10).min(i16::MAX as u32) as i16;
+        devmode.dmFields |= DM_PAPERSIZE | DM_PAPERWIDTH | DM_PAPERLENGTH;
+        devmode.Anonymous1.Anonymous1.dmPaperSize = DMPAPER_USER as i16;
+        devmode.Anonymous1.Anonymous1.dmPaperWidth = tenths(paper.width_mm);
+        devmode.Anonymous1.Anonymous1.dmPaperLength = tenths(paper.height_mm);
+    }
+
+    devmode.dmFields |= DM_ORIENTATION;
+    devmode.Anonymous1.Anonymous1.dmOrientation = if paper.landscape {
+        DMORIENT_LANDSCAPE as i16
+    } else {
+        DMORIENT_PORTRAIT as i16
+    };
+    Ok(())
+}
+
+/// Đưa cấu hình qua driver để đồng bộ phần dữ liệu riêng của driver. Khổ giấy
+/// máy in không hỗ trợ sẽ bị driver đổi về khổ gần nhất hoặc mặc định.
+unsafe fn validate_devmode(printer_name: &str, devmode: &[u8]) -> Result<Vec<u8>> {
+    let name = to_wide(printer_name);
+    let name = PCWSTR(name.as_ptr());
+    let mut handle = Default::default();
+    unsafe { OpenPrinterW(name, &mut handle, None) }
+        .map_err(|e| PrinterError::Message(format!("Không thể mở máy in: {:?}", e)))?;
+
+    let mut output = devmode.to_vec();
+    let result = unsafe {
+        DocumentPropertiesW(
+            None,
+            handle,
+            name,
+            Some(output.as_mut_ptr() as *mut DEVMODEW),
+            Some(devmode.as_ptr() as *const DEVMODEW),
+            DM_IN_BUFFER.0 | DM_OUT_BUFFER,
+        )
+    };
+    let _ = unsafe { ClosePrinter(handle) };
+
+    if result < 0 {
+        return Err(PrinterError::Message(
+            "Máy in không nhận cấu hình khổ giấy.".into(),
+        ));
+    }
+    Ok(output)
 }
 
 fn set_paper(devmode: &mut DEVMODEW, paper: &str) -> Result<()> {

@@ -18,12 +18,12 @@ use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, Utc};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::sync::{watch, Notify};
 use tokio_util::sync::CancellationToken;
@@ -31,6 +31,9 @@ use tokio_util::sync::CancellationToken;
 const TOKEN_LIFETIME_HOURS: i64 = 24;
 /// Số hóa đơn thiếu chi tiết xử lý mỗi lượt cho từng loại hóa đơn.
 const DETAIL_BATCH_SIZE: u32 = 100;
+/// Máy chủ từ chối cả token vừa cấp thì xin lại cũng vô ích; giãn ra để không
+/// đăng nhập liên tục khiến tài khoản bị khóa.
+const TOKEN_RENEW_INTERVAL: Duration = Duration::from_secs(10 * 60);
 
 fn parse_invoice_types(raw: &str) -> Result<Vec<u8>> {
     let types: Vec<u8> = serde_json::from_str(raw)?;
@@ -165,6 +168,13 @@ enum Job {
     Detail,
 }
 
+/// Token cơ quan thuế hoặc token ứng dụng nhận hóa đơn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum TokenKind {
+    Tax,
+    App,
+}
+
 type BusyJobs = Mutex<HashSet<(Job, String)>>;
 
 /// Giữ quyền xử lý một MST; tự trả lại khi xong.
@@ -193,6 +203,8 @@ pub struct TaxSyncWorker {
     update_notify: Arc<Notify>,
     request_queue: Arc<GlobalRequestQueue>,
     busy_jobs: BusyJobs,
+    /// Lần gần nhất bỏ token vì bị từ chối (HTTP 401).
+    renewals: Mutex<HashMap<(TokenKind, String), Instant>>,
     web_uploader: Option<Arc<dyn WebUploader>>,
 }
 
@@ -226,6 +238,7 @@ impl TaxSyncWorker {
             update_notify: Arc::new(Notify::new()),
             request_queue: GlobalRequestQueue::new(settings_receiver),
             busy_jobs: Default::default(),
+            renewals: Default::default(),
             web_uploader: None,
         })
     }
@@ -478,7 +491,7 @@ impl TaxSyncWorker {
                 tax_code,
                 1,
                 &invoices,
-                &target,
+                target,
                 cancel.clone(),
             )
             .await?;
@@ -675,6 +688,27 @@ impl TaxSyncWorker {
 
         let token = self.ensure_valid_token(account, &cancel).await?;
 
+        let result = self
+            .retry_details(account, invoice_db, &invoice_types, &token, &cancel)
+            .await;
+
+        match self.renew_tax_token(result, account, &token, &cancel).await? {
+            Some(token) => {
+                self.retry_details(account, invoice_db, &invoice_types, &token, &cancel)
+                    .await
+            }
+            None => Ok(()),
+        }
+    }
+
+    async fn retry_details(
+        &self,
+        account: &TaxAccount,
+        invoice_db: &InvoiceDatabase,
+        invoice_types: &[u8],
+        token: &str,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
         // Nếu đăng nhập xong mới nhận yêu cầu dừng, không xử lý tiếp.
         if cancel.is_cancelled() {
             return Ok(());
@@ -689,7 +723,7 @@ impl TaxSyncWorker {
             cancel.clone(),
         )?;
 
-        for invoice_type in &invoice_types {
+        for invoice_type in invoice_types {
             if cancel.is_cancelled() {
                 break;
             }
@@ -699,7 +733,7 @@ impl TaxSyncWorker {
                     &invoice_db,
                     &account.tax_code,
                     *invoice_type,
-                    &token,
+                    token,
                     DETAIL_BATCH_SIZE, // Số hóa đơn mỗi batch,
                     self.observer.as_ref(),
                 )
@@ -745,15 +779,28 @@ impl TaxSyncWorker {
 
         self.seed_days(account, &invoice_db, &invoice_types).await?;
 
-        if cancel.is_cancelled() {
-            return Ok(());
-        }
+        let result = self
+            .sync_days(account, invoice_db, &invoice_types, &token, &cancel)
+            .await;
 
-        for invoice_type in &invoice_types {
-            if cancel.is_cancelled() {
-                break;
+        match self.renew_tax_token(result, account, &token, &cancel).await? {
+            Some(token) => {
+                self.sync_days(account, invoice_db, &invoice_types, &token, &cancel)
+                    .await
             }
+            None => Ok(()),
+        }
+    }
 
+    async fn sync_days(
+        &self,
+        account: &TaxAccount,
+        invoice_db: &InvoiceDatabase,
+        invoice_types: &[u8],
+        token: &str,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        for invoice_type in invoice_types {
             if cancel.is_cancelled() {
                 break;
             }
@@ -775,7 +822,7 @@ impl TaxSyncWorker {
                         invoice_db,
                         *invoice_type,
                         &date,
-                        &token,
+                        token,
                         cancel.clone(),
                     )
                     .await
@@ -785,9 +832,9 @@ impl TaxSyncWorker {
                         account.tax_code, invoice_type, date
                     );
 
-                    // Nếu gặp 429 thì dừng toàn bộ account hiện tại.
-                    // Không tiếp tục quét các ngày và loại hóa đơn khác.
-                    if is_rate_limited(&error) {
+                    // Nếu gặp 429 hoặc token bị từ chối thì dừng toàn bộ account
+                    // hiện tại, không quét tiếp các ngày và loại hóa đơn khác.
+                    if is_rate_limited(&error) || is_token_rejected(&error) {
                         return Err(error);
                     }
                 }
@@ -937,6 +984,76 @@ impl TaxSyncWorker {
             .set_auth_success(&account.tax_code, &login.token, &expires_at)?;
 
         Ok(login.token)
+    }
+
+    /// Lượt chạy bị cơ quan thuế từ chối token thì trả token mới để chạy lại;
+    /// kết quả khác giữ nguyên.
+    async fn renew_tax_token(
+        &self,
+        result: Result<()>,
+        account: &TaxAccount,
+        rejected: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Option<String>> {
+        let error = match result {
+            Ok(()) => return Ok(None),
+            Err(error) if is_token_rejected(&error) => error,
+            Err(error) => return Err(error),
+        };
+
+        match self.account_after_rejection(TokenKind::Tax, &account.tax_code, rejected)? {
+            Some(account) => Ok(Some(self.ensure_valid_token(&account, cancel).await?)),
+            None => Err(error),
+        }
+    }
+
+    /// Bỏ token vừa bị từ chối và trả tài khoản để lấy token mới.
+    ///
+    /// Trả None khi không nên thử lại: tài khoản đã tắt hoặc bị khóa đăng
+    /// nhập, hoặc vừa mới xin lại token.
+    fn account_after_rejection(
+        &self,
+        kind: TokenKind,
+        tax_code: &str,
+        rejected: &str,
+    ) -> Result<Option<TaxAccount>> {
+        let account = self.db.get_tax_account(tax_code)?;
+        let (current, blocked) = match kind {
+            TokenKind::Tax => (&account.token, account.auth_blocked),
+            TokenKind::App => (&account.app_token, account.app_auth_blocked),
+        };
+
+        if !account.enabled || blocked {
+            return Ok(None);
+        }
+
+        // Luồng khác đã lưu token mới: dùng luôn, không đăng nhập thêm.
+        if current
+            .as_deref()
+            .is_some_and(|token| !token.trim().is_empty() && token != rejected)
+        {
+            return Ok(Some(account));
+        }
+
+        {
+            let mut renewals = self.renewals.lock().unwrap_or_else(|e| e.into_inner());
+            let key = (kind, tax_code.to_string());
+            if renewals
+                .get(&key)
+                .is_some_and(|last| last.elapsed() < TOKEN_RENEW_INTERVAL)
+            {
+                return Ok(None);
+            }
+            renewals.insert(key, Instant::now());
+        }
+
+        eprintln!("[tax-sync] Token {kind:?} của {tax_code} bị từ chối, lấy token mới");
+        match kind {
+            TokenKind::Tax => self.db.clear_rejected_token(tax_code, rejected)?,
+            TokenKind::App => self.db.clear_rejected_app_token(tax_code, rejected)?,
+        }
+
+        Ok(Some(self.db.get_tax_account(tax_code)?))
     }
 
     async fn ensure_valid_app_token(
@@ -1116,7 +1233,7 @@ impl TaxSyncWorker {
             .await;
 
         if let Err(error) = result {
-            if is_rate_limited(&error) {
+            if is_rate_limited(&error) || is_token_rejected(&error) {
                 // Giữ ngày ở trạng thái pending để lần sau tiếp tục.
                 invoice_db.set_day_pending(&account.tax_code, invoice_type, date)?;
 
@@ -1137,13 +1254,45 @@ impl TaxSyncWorker {
         Ok(())
     }
 
+    async fn send_batch(&self, target: &UploadTarget<'_>, payload: &Value) -> Result<Value> {
+        match target {
+            UploadTarget::App { token, type_app } => {
+                Ok(self.auth.post_data(payload, token, type_app).await?)
+            }
+            UploadTarget::Web { web, account } => {
+                web.save(account, payload).await.map(|()| Value::Null)
+            }
+        }
+    }
+
+    async fn renew_upload_target(
+        &self,
+        target: &UploadTarget<'_>,
+        tax_code: &str,
+    ) -> Result<Option<UploadTarget<'static>>> {
+        let UploadTarget::App { token, .. } = target else {
+            return Ok(None);
+        };
+        let Some(account) =
+            self.account_after_rejection(TokenKind::App, tax_code, &token.access_token)?
+        else {
+            return Ok(None);
+        };
+        let type_app = TypeApp::try_from(account.type_app.as_str())?;
+
+        Ok(self
+            .ensure_valid_app_token(&account)
+            .await?
+            .map(|token| UploadTarget::App { token, type_app }))
+    }
+
     async fn invoices_pending_upload(
         &self,
         invoice_db: &InvoiceDatabase,
         tax_code: &str,
         invoice_type: u8,
         invoices: &Vec<InvoiceUpload>,
-        target: &UploadTarget<'_>,
+        mut target: UploadTarget<'_>,
         cancel: CancellationToken,
     ) -> Result<Value> {
         let batch_size = self.settings.borrow().upload_batch_size.max(1) as usize;
@@ -1222,17 +1371,26 @@ impl TaxSyncWorker {
             let payload = upload_payload(batch);
 
             // Chờ kết quả request để xác định trạng thái DB.
-            let sent = match target {
-                UploadTarget::App { token, type_app } => self
-                    .auth
-                    .post_data(&payload, token, type_app)
-                    .await
-                    .map_err(anyhow::Error::from),
-                UploadTarget::Web { web, account } => {
-                    web.save(account, &payload).await.map(|()| Value::Null)
+            let mut sent = self.send_batch(&target, &payload).await;
+
+            // Ứng dụng từ chối token: lấy token mới rồi gửi lại lô này một lần.
+            let mut stop = false;
+            if sent.as_ref().is_err_and(is_token_rejected) {
+                match self.renew_upload_target(&target, tax_code).await {
+                    Ok(Some(renewed)) => {
+                        target = renewed;
+                        sent = self.send_batch(&target, &payload).await;
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        sent = Err(error);
+                        stop = true;
+                    }
                 }
-            };
-            let web_failed = sent.is_err() && matches!(target, UploadTarget::Web { .. });
+                // Vẫn bị từ chối thì các lô sau cũng vậy.
+                stop |= sent.as_ref().is_err_and(is_token_rejected);
+            }
+            stop |= sent.is_err() && matches!(target, UploadTarget::Web { .. });
             match sent {
                 Ok(result) => {
                     let mut batch_success = 0usize;
@@ -1341,8 +1499,9 @@ impl TaxSyncWorker {
             }
 
             // Hoàn tất cập nhật trạng thái batch hiện tại rồi mới dừng.
-            // Web vừa đóng hoặc lưu lỗi: dừng lượt này để lượt sau chọn lại đường gửi.
-            if cancel.is_cancelled() || web_failed {
+            // Web vừa đóng, lưu lỗi hoặc không lấy được token mới: dừng lượt này
+            // để lượt sau chọn lại đường gửi.
+            if cancel.is_cancelled() || stop {
                 break;
             }
 
@@ -1459,10 +1618,16 @@ fn report_upload_progress(
     });
 }
 
-fn is_rate_limited(error: &anyhow::Error) -> bool {
+pub(crate) fn is_rate_limited(error: &anyhow::Error) -> bool {
     error
         .downcast_ref::<TaxSyncError>()
-        .is_some_and(|e| e.is_rate_limited())
+        .is_some_and(TaxSyncError::is_rate_limited)
+}
+
+pub(crate) fn is_token_rejected(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<TaxSyncError>()
+        .is_some_and(TaxSyncError::is_token_rejected)
 }
 
 #[cfg(test)]
@@ -1612,6 +1777,121 @@ mod tests {
             assert_eq!(data[0]["xml"], STANDARD.encode("<x/>"));
             assert_eq!(data[1]["xml"], Value::Null);
         }
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    const FUTURE: &str = "2999-01-01T00:00:00Z";
+
+    /// Tài khoản vaShop đẩy thẳng lên `url`, có sẵn một hóa đơn chờ đẩy.
+    fn app_upload_fixture(url: &str) -> (PathBuf, Database, InvoiceDatabase, TaxSyncWorker) {
+        let dir = std::env::temp_dir().join(format!("vaone-401-{}", uuid::Uuid::new_v4()));
+        let db = Database::new(dir.join("test.sqlite3")).unwrap();
+        db.connect()
+            .unwrap()
+            .execute(
+                "INSERT INTO tax_accounts (tax_code, username, password_key, start_date, auto_sync,
+                    type_app, tenant_id, url_api, token, token_expires_at,
+                    app_token, app_refresh_token, app_token_expires_at)
+                 VALUES ('A', 'u', 'k', '2026-12-01', 1, 'vaShop', 't', ?1, 'old', ?2,
+                    'old', 'refresh', ?2)",
+                [url, FUTURE],
+            )
+            .unwrap();
+        let invoices = InvoiceDatabase::for_tax_code(dir.join("invoices"), "A").unwrap();
+        invoices.ensure_sync_day("A", 1, "2026-12-20").unwrap();
+        invoices
+            .connect()
+            .unwrap()
+            .execute(
+                "INSERT INTO sync_invoices (tax_code, invoice_type, invoice_key, invoice_date, summary_json)
+                 VALUES ('A', 1, 'a', '2026-12-20', x'00')",
+                [],
+            )
+            .unwrap();
+        let detail = Some(json!({ "tdlap": "2026-12-20T01:00:00Z", "shdon": 1 }));
+        invoices.save_invoice_detail("A", 1, "a", &detail, &None).unwrap();
+        let worker = TaxSyncWorker::new(
+            db.clone(),
+            dir.join("invoices"),
+            Arc::new(Stub),
+            Arc::new(Stub),
+            TaxSyncWorkerConfig::new(SyncSettings {
+                upload_delay_ms: 0,
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        (dir, db, invoices, worker)
+    }
+
+    fn set_app_token(db: &Database, token: &str) {
+        db.connect()
+            .unwrap()
+            .execute("UPDATE tax_accounts SET app_token = ?1", [token])
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn rejected_app_token_is_replaced_and_batch_resent() {
+        // Đường dẫn DB chỉ có sau khi dựng fixture nên trao cho máy chủ sau.
+        let shared: Arc<Mutex<Option<Database>>> = Default::default();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let url = crate::test_http::serve({
+            let (shared, calls) = (shared.clone(), calls.clone());
+            move |head| {
+                let fresh = head.contains("bearer new");
+                calls.lock().unwrap().push(fresh);
+                if fresh {
+                    return (200, "{}");
+                }
+                // Luồng khác vừa lưu token mới trong lúc token cũ bị từ chối.
+                set_app_token(shared.lock().unwrap().as_ref().unwrap(), "new");
+                (401, "")
+            }
+        });
+        let (dir, db, invoices, worker) = app_upload_fixture(&url);
+        *shared.lock().unwrap() = Some(db);
+
+        assert!(!worker.upload_once(CancellationToken::new()).await.unwrap());
+        assert_eq!(*calls.lock().unwrap(), [false, true]);
+        let counts = invoices.get_invoice_counts().unwrap();
+        assert_eq!((counts.pending_upload, counts.failed_upload), (0, 0));
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn rejected_token_is_dropped_once_and_newer_token_is_kept() {
+        let (dir, db, _invoices, worker) = app_upload_fixture("");
+        let after = |kind, rejected| worker.account_after_rejection(kind, "A", rejected).unwrap();
+
+        // Token ứng dụng: bỏ access token, giữ refresh token.
+        let account = after(TokenKind::App, "old").unwrap();
+        assert_eq!(account.app_token, None);
+        assert_eq!(account.app_refresh_token.as_deref(), Some("refresh"));
+        assert_eq!(account.token.as_deref(), Some("old"));
+
+        // Token vừa cấp cũng bị từ chối: không xin lại ngay, giữ nguyên token.
+        set_app_token(&db, "new");
+        assert!(after(TokenKind::App, "new").is_none());
+        assert_eq!(db.get_tax_account("A").unwrap().app_token.as_deref(), Some("new"));
+
+        // Luồng khác đã có token mới hơn: dùng luôn, không xóa.
+        let account = after(TokenKind::App, "old").unwrap();
+        assert_eq!(account.app_token.as_deref(), Some("new"));
+
+        // Token cơ quan thuế tính riêng; tài khoản bị khóa thì không đăng nhập.
+        db.connect()
+            .unwrap()
+            .execute("UPDATE tax_accounts SET auth_blocked = 1", [])
+            .unwrap();
+        assert!(after(TokenKind::Tax, "old").is_none());
+        db.connect()
+            .unwrap()
+            .execute("UPDATE tax_accounts SET auth_blocked = 0", [])
+            .unwrap();
+        assert_eq!(after(TokenKind::Tax, "old").unwrap().token, None);
 
         std::fs::remove_dir_all(dir).unwrap();
     }

@@ -18,6 +18,7 @@ function syncMode({ stats, error }: IWebApp): { type: StatusType; label: string 
     if (error || !stats) return { type: "danger", label: "Không đọc được số liệu" };
     if (!stats.found) return { type: "warning", label: "Chưa khai báo mã số thuế" };
     if (!stats.autoSync) return { type: "draft", label: "Đồng bộ thủ công" };
+    if (stats.webCanSync) return { type: "warning", label: "Tự động đồng bộ đang tạm dừng" };
     return stats.autoSyncHere
         ? { type: "success", label: "Tự động đồng bộ" }
         : { type: "progress", label: `Tự động sang nơi khác (${stats.typeApp})` };

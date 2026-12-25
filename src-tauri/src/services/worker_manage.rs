@@ -9,7 +9,7 @@ use vaone_tax_sync::{
     models::TaxAccount, settings::SyncSettings, TaxSyncWorker,
 };
 
-use crate::services::{progress_store::ProgressStore, tray_status};
+use crate::services::{progress_store::ProgressStore, tray_status, web_sync};
 use crate::state::APP_HANDLE;
 
 pub struct TaxSyncWorkerManager {
@@ -129,5 +129,6 @@ fn notify_status(running: bool) {
         }
     }
     let _ = app.emit("worker-status", running);
+    web_sync::service_changed(running);
     tray_status::refresh(app);
 }

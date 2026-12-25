@@ -8,16 +8,16 @@ use crate::{
     api::http,
     auth::token_manager::TokenManager,
     models::system::{AuthConfig, TokenLeader, TokenState},
-    state::APP_STATE,
+    state::{APP_STATE, WS_STATE},
 };
 
-pub async fn ensure_valid_token(tenant_id: &str) -> Result<TokenState> {
+/// Token còn hạn kèm địa chỉ được phép dùng token đó.
+pub async fn ensure_valid_token(tenant_id: &str) -> Result<(TokenState, AuthConfig)> {
     // ---------------------------------------------------
     // Lấy snapshot hiện tại
     // ---------------------------------------------------
-    let token = TokenManager::get_token(tenant_id).ok_or_else(|| anyhow!("Token not found"))?;
-
-    let auth = TokenManager::get_auth(tenant_id).ok_or_else(|| anyhow!("Auth config not found"))?;
+    let (token, auth) = TokenManager::credentials(tenant_id)
+        .ok_or_else(|| anyhow!("Token or auth config not found"))?;
 
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as i64;
 
@@ -25,7 +25,7 @@ pub async fn ensure_valid_token(tenant_id: &str) -> Result<TokenState> {
     // Token còn hạn > 60s
     // ---------------------------------------------------
     if token.expires_at - now > 60_000 {
-        return Ok(token);
+        return Ok((token, auth));
     }
 
     println!("Refreshing token for tenant {}", tenant_id);
@@ -39,7 +39,7 @@ pub async fn ensure_valid_token(tenant_id: &str) -> Result<TokenState> {
     new_token.leader = TokenLeader::TRAY;
 
     // ---------------------------------------------------
-    // Update APP_STATE
+    // Update APP_STATE, thông báo Web
     // ---------------------------------------------------
     {
         let mut state = APP_STATE
@@ -48,17 +48,28 @@ pub async fn ensure_valid_token(tenant_id: &str) -> Result<TokenState> {
             .lock()
             .unwrap();
 
-        if let Some(tenant) = state.tenants.get_mut(tenant_id) {
+        // Trong lúc refresh, web có thể đã nộp token khác (hoặc trang khác đã
+        // nhận tenant): không ghi đè, không gửi token này cho trang đó.
+        if let Some(tenant) = state.tenants.get_mut(tenant_id).filter(|tenant| {
+            tenant
+                .token
+                .as_ref()
+                .is_some_and(|current| current.access_token == token.access_token)
+        }) {
             tenant.token = Some(new_token.clone());
+
+            if let Some(ws) = WS_STATE.get() {
+                ws.send_to_owner(
+                    tenant.origin.as_deref(),
+                    "TOKEN_UPDATED",
+                    tenant_id,
+                    &new_token,
+                );
+            }
         }
     }
 
-    // ---------------------------------------------------
-    // Thông báo Web
-    // ---------------------------------------------------
-    crate::state::broadcast_token_updated(tenant_id, &new_token);
-
-    Ok(new_token)
+    Ok((new_token, auth))
 }
 
 async fn refresh_token(current: &TokenState, auth: &AuthConfig) -> Result<TokenState> {

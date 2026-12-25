@@ -80,7 +80,7 @@ pub fn try_start_sync(tenant_id: &str, source: &str) -> bool {
     tenant.sync.is_error_api = false;
 
     if let Some(ws) = WS_STATE.get() {
-        ws.broadcast_json("SYNC_STATE", tenant_id, &tenant.sync);
+        ws.send_to_owner(tenant.origin.as_deref(), "SYNC_STATE", tenant_id, &tenant.sync);
     }
 
     true
@@ -107,8 +107,11 @@ pub fn get_sync(tenant_id: &str) -> Option<SyncState> {
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
-// Sender channel cho mỗi WebSocket client
-pub type WsTx = mpsc::UnboundedSender<String>;
+/// Một trang web đang nối vào /ws, kèm origin do trình duyệt khai báo.
+pub struct WsClient {
+    pub origin: String,
+    pub tx: mpsc::UnboundedSender<String>,
+}
 
 // ==========================
 // GLOBAL WS STATE
@@ -131,60 +134,50 @@ pub fn init_ws_state() {
 // ==========================
 #[derive(Clone)]
 pub struct WsState {
-    pub clients: Arc<Mutex<Vec<WsTx>>>,
+    clients: Arc<Mutex<Vec<WsClient>>>,
 }
 
 impl WsState {
     /// thêm client khi connect
-    pub fn add_client(&self, tx: WsTx) {
-        let mut clients = self.clients.lock().unwrap();
-        clients.push(tx);
+    pub fn add_client(&self, client: WsClient) {
+        self.clients.lock().unwrap().push(client);
     }
 
-    /// broadcast raw string
-    pub fn broadcast(&self, message: String) {
-        let mut clients = self.clients.lock().unwrap();
-
-        let mut alive = Vec::new();
-
-        for client in clients.iter() {
-            if client.send(message.clone()).is_ok() {
-                alive.push(client.clone());
-            }
-        }
-
-        *clients = alive;
-    }
-
-    /// broadcast JSON event chuẩn
-    pub fn broadcast_json<T: serde::Serialize>(&self, event: &str, tenant_id: &str, data: T) {
-        let payload = serde_json::json!({
+    /// Gửi sự kiện của một tenant tới đúng trang web đã nộp token cho tenant đó.
+    /// Trang nào mở trên máy cũng nối vào /ws được, nên không gửi cho tất cả.
+    pub fn send_to_owner<T: serde::Serialize>(
+        &self,
+        owner: Option<&str>,
+        event: &str,
+        tenant_id: &str,
+        data: T,
+    ) {
+        let message = serde_json::json!({
             "event": event,
             "tenantId": tenant_id,
             "data": data
+        })
+        .to_string();
+
+        // Gửi lỗi nghĩa là client đã ngắt: loại khỏi danh sách.
+        self.clients.lock().unwrap().retain(|client| {
+            if owner == Some(client.origin.as_str()) {
+                client.tx.send(message.clone()).is_ok()
+            } else {
+                !client.tx.is_closed()
+            }
         });
-
-        if let Ok(msg) = serde_json::to_string(&payload) {
-            self.broadcast(msg);
-        }
     }
-
-    // /// broadcast event không thuộc tenant (update app, shutdown...)
-    // pub fn broadcast_global<T: serde::Serialize>(&self, event: &str, data: T) {
-    //     let payload = serde_json::json!({
-    //         "event": event,
-    //         "data": data
-    //     });
-
-    //     if let Ok(msg) = serde_json::to_string(&payload) {
-    //         self.broadcast(msg);
-    //     }
-    // }
 }
 
-pub fn broadcast_token_updated(tenant_id: &str, token: &TokenState) {
+/// Gửi sự kiện khi chưa giữ khóa APP_STATE.
+pub fn emit_tenant_event<T: serde::Serialize>(event: &str, tenant_id: &str, data: T) {
+    let owner = APP_STATE.get().and_then(|state| {
+        let state = state.lock().unwrap();
+        state.tenants.get(tenant_id)?.origin.clone()
+    });
     if let Some(ws) = WS_STATE.get() {
-        ws.broadcast_json("TOKEN_UPDATED", tenant_id, token);
+        ws.send_to_owner(owner.as_deref(), event, tenant_id, data);
     }
 }
 
@@ -192,10 +185,8 @@ pub fn broadcast_token_updated(tenant_id: &str, token: &TokenState) {
 // HELPER: EMIT SYNC STATE
 // ==========================
 pub fn emit_sync_state(tenant_id: &str) {
-    if let Some(ws) = WS_STATE.get() {
-        if let Some(sync) = get_sync(tenant_id) {
-            ws.broadcast_json("SYNC_STATE", tenant_id, &sync);
-        }
+    if let Some(sync) = get_sync(tenant_id) {
+        emit_tenant_event("SYNC_STATE", tenant_id, &sync);
     }
 }
 // ==========================
@@ -213,17 +204,51 @@ where
         f(&mut tenant.sync);
 
         if let Some(ws) = WS_STATE.get() {
-            ws.broadcast_json("SYNC_STATE", tenant_id, &tenant.sync);
+            ws.send_to_owner(tenant.origin.as_deref(), "SYNC_STATE", tenant_id, &tenant.sync);
         }
     }
 }
 use std::sync::atomic::AtomicBool;
 
-use crate::models::system::{AppState, SyncState, TokenState};
+use crate::models::system::{AppState, SyncState};
 static SYNC_CANCEL: OnceLock<Arc<AtomicBool>> = OnceLock::new();
 
 pub fn get_cancel_flag() -> Arc<AtomicBool> {
     SYNC_CANCEL
         .get_or_init(|| Arc::new(AtomicBool::new(false)))
         .clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn events_reach_only_the_page_that_owns_the_tenant() {
+        let ws = WsState {
+            clients: Default::default(),
+        };
+        let connect = |origin: &str| {
+            let (tx, rx) = mpsc::unbounded_channel();
+            ws.add_client(WsClient {
+                origin: origin.into(),
+                tx,
+            });
+            rx
+        };
+        let mut owner = connect("https://app.example");
+        let mut other = connect("https://evil.example");
+
+        ws.send_to_owner(Some("https://app.example"), "TOKEN_UPDATED", "t", "secret");
+        assert!(owner.try_recv().unwrap().contains("secret"));
+        assert!(other.try_recv().is_err());
+
+        // Chưa trang nào nộp token: không gửi cho ai.
+        ws.send_to_owner(None, "SYNC_STATE", "t", 1);
+        assert!(owner.try_recv().is_err() && other.try_recv().is_err());
+
+        drop(other);
+        ws.send_to_owner(None, "SYNC_STATE", "t", 1);
+        assert_eq!(ws.clients.lock().unwrap().len(), 1);
+    }
 }

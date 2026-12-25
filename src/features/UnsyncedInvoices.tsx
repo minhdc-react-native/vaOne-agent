@@ -59,7 +59,7 @@ export function UnsyncedInvoices({ app, onRunningChange }: { app: IWebApp; onRun
 
     const picked = rows.filter((row) => selected.has(rowKey(row)));
     const allPicked = rows.length > 0 && picked.length === rows.length;
-    const autoSync = !!app.stats?.autoSync;
+    const autoSync = !app.stats?.webCanSync;
     const canSync = !autoSync && !running && !isFetching && !error && total > 0 && !isRangeReversed(range);
 
     const toggle = (key: string, checked: boolean) => setSelected((current) => {

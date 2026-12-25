@@ -9,7 +9,7 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use chrono::{Datelike, Duration, NaiveDate};
 use rand::RngExt;
 use regex::Regex;
-use reqwest::Client;
+use reqwest::{Client, StatusCode};
 use serde_json::{json, Value};
 use std::future::Future;
 use std::io::{Cursor, Read};
@@ -34,6 +34,14 @@ const PAGE_SIZE: usize = 50;
 
 //     tokio::time::sleep(std::time::Duration::from_millis(duration)).await;
 // }
+
+fn status_error(status: StatusCode) -> anyhow::Error {
+    if status == StatusCode::UNAUTHORIZED {
+        TaxSyncError::TokenRejected("cơ quan thuế".to_string()).into()
+    } else {
+        anyhow::anyhow!("Tax API returned HTTP {}", status)
+    }
+}
 
 pub struct TaxClient {
     http: Client,
@@ -119,7 +127,7 @@ impl TaxClient {
                     .await?;
 
                 if !status.is_success() {
-                    anyhow::bail!("Tax API returned HTTP {}", status);
+                    return Err(status_error(status));
                 }
                 queue_for_429.reset_blocks(&tax_code);
 
@@ -165,7 +173,7 @@ impl TaxClient {
                     .await?;
 
                 if !status.is_success() {
-                    anyhow::bail!("Tax API returned HTTP {}", status);
+                    return Err(status_error(status));
                 }
                 queue_for_429.reset_blocks(&tax_code);
 
@@ -572,5 +580,39 @@ impl TaxClient {
         }
 
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::SyncSettings;
+    use crate::test_http::serve;
+
+    #[tokio::test]
+    async fn only_http_401_means_the_token_was_rejected() {
+        let (_settings, receiver) = tokio::sync::watch::channel(SyncSettings {
+            tax_delay_ms: 0,
+            ..Default::default()
+        });
+        let client = TaxClient::new(
+            "0101234567".to_string(),
+            GlobalRequestQueue::new(receiver),
+            CancellationToken::new(),
+        )
+        .unwrap();
+
+        for (status, rejected) in [(401, true), (403, false), (500, false)] {
+            let url = serve(move |_| (status, "{}"));
+            for error in [
+                client.get_json(&url, "t", None).await.unwrap_err(),
+                client.get_bytes(&url, &[], "t").await.unwrap_err(),
+            ] {
+                let found = error
+                    .downcast_ref::<TaxSyncError>()
+                    .is_some_and(TaxSyncError::is_token_rejected);
+                assert_eq!(found, rejected, "HTTP {status}: {error}");
+            }
+        }
     }
 }

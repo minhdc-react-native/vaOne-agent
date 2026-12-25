@@ -1,6 +1,6 @@
 use crate::services::local_server::types::SourceInvoice;
 use crate::{
-    auth::{auth_api::ensure_valid_token, token_manager::TokenManager},
+    auth::auth_api::ensure_valid_token,
     state::get_client,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -182,14 +182,11 @@ pub async fn post_data(
     source: SourceInvoice,
     body: &Value,
 ) -> ApiResult<Value> {
-    let token = ensure_valid_token(tenant_id)
+    let (token, auth) = ensure_valid_token(tenant_id)
         .await
         .map_err(|e| e.to_string())?;
 
-    // Lấy url từ AuthConfig
-    let post_url = TokenManager::get_auth(tenant_id)
-        .ok_or_else(|| "Auth config not found".to_string())?
-        .post_data_url;
+    let post_url = auth.post_data_url;
 
     if post_url.trim().is_empty() {
         wait(Some(1000)).await;

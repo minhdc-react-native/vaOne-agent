@@ -51,6 +51,7 @@ fn fixture(auto_sync: bool) -> Fixture {
         }
     }
     let hub = Arc::new(WebSyncHub::default());
+    hub.set_service_running(true);
     let (tx, rx) = mpsc::unbounded_channel();
     let session = Session {
         client_id: hub.connect(TAX, "SHOP01", "https://web.vashop.vn", tx),
@@ -112,6 +113,50 @@ fn manual_sync_pulls_then_marks() {
 }
 
 #[test]
+fn activity_reaches_only_pages_of_that_tax_code() {
+    use vaone_tax_sync::models::{InvoiceTask, TaskStatus};
+
+    let store = ProgressStore::default();
+    let progress = |tax_code: &str, status| TaskProgress {
+        tax_code: tax_code.into(),
+        task: InvoiceTask::Download,
+        status,
+        completed: 3,
+        total: Some(10),
+        message: String::new(),
+        invoice_type: 1,
+        invoice_types: vec![1],
+        invoice_date: Some("2026-12-20".into()),
+        invoice_date_to: None,
+        invoice_number: None,
+        invoice_serial: None,
+        success: None,
+        error: None,
+        current_invoice: None,
+    };
+    store.update(progress(TAX, TaskStatus::Running));
+    store.update(progress("999", TaskStatus::Running));
+
+    let mut f = fixture(false);
+    let (tx, mut other) = mpsc::unbounded_channel();
+    f.session.hub.connect("999", "SHOP09", "https://web.vashop.vn", tx);
+    f.session.hub.broadcast(TAX, &activity_message(true, &store.running_of(TAX)));
+
+    let message: Value = serde_json::from_str(&f.rx.try_recv().unwrap()).unwrap();
+    assert_eq!(
+        message,
+        json!({ "type": "activity", "data": { "running": true, "tasks": [{
+            "task": "download", "completed": 3, "total": 10,
+            "invoiceTypes": [1], "fromDate": "2026-12-20", "toDate": null,
+        }] } })
+    );
+    assert!(other.try_recv().is_err());
+
+    store.update(progress(TAX, TaskStatus::Completed));
+    assert!(store.running_of(TAX).is_empty());
+}
+
+#[test]
 fn web_reads_upload_settings_saved_in_tray() {
     let f = fixture(false);
     let mut settings = f.session.db.load_sync_settings().unwrap();
@@ -133,6 +178,48 @@ fn manual_sync_is_refused_while_auto_sync_is_on() {
         .unwrap_err();
     assert_eq!(error.code, "AUTO_SYNC_ON");
     assert!(f.session.hub.try_begin(TAX), "phải trả lại quyền khi từ chối");
+}
+
+#[test]
+fn web_takes_over_only_when_tray_cannot_sync_to_this_store() {
+    let f = fixture(true);
+    let s = &f.session;
+    let set = |sql: &str| s.db.connect().unwrap().execute(sql, []).unwrap();
+    let pull = || s.handle("pullInvoices", json!({ "keys": [key("a")] }));
+    let release = || s.handle("markResult", json!({ "keys": [], "success": false })).unwrap();
+    let can_sync = || s.stats().unwrap()["webCanSync"].clone();
+    assert_eq!(can_sync(), false);
+
+    // Tạm dừng dịch vụ: web đẩy thay; chạy lại thì chờ web xong lô đang gửi.
+    s.hub.set_service_running(false);
+    assert_eq!(can_sync(), true);
+    assert_eq!(pull().unwrap()["keys"], json!([key("a")]));
+    s.hub.set_service_running(true);
+    assert!(!s.hub.try_begin(TAX));
+    release();
+    assert_eq!(pull().unwrap_err().code, "AUTO_SYNC_ON");
+    assert!(s.hub.try_begin(TAX));
+    s.hub.finish(TAX);
+
+    // Tắt tài khoản trong tray: web cũng đẩy thay.
+    set("UPDATE tax_accounts SET enabled = 0");
+    assert_eq!(can_sync(), true);
+    pull().unwrap();
+    release();
+
+    // Tray gửi sang nơi khác: web không lấy dù tray không chạy được.
+    s.hub.set_service_running(false);
+    for sql in [
+        "UPDATE tax_accounts SET access_code = 'shop02'",
+        "UPDATE tax_accounts SET access_code = 'shop01', type_app = 'vaOnline'",
+    ] {
+        set(sql);
+        assert_eq!(can_sync(), false, "{sql}");
+        assert_eq!(pull().unwrap_err().code, "AUTO_SYNC_ON", "{sql}");
+    }
+
+    set("UPDATE tax_accounts SET auto_sync = 0");
+    assert_eq!(can_sync(), true);
 }
 
 #[tokio::test]

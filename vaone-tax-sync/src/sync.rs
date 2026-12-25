@@ -2,7 +2,7 @@ use crate::db::invoice_database::{invoice_date_vietnam, invoice_key, InvoiceData
 use crate::error::TaxSyncError;
 use crate::global_request_queue::GlobalRequestQueue;
 use crate::models::{InvoiceTask, TaskProgress, TaskStatus, TaxAccount};
-use crate::worker::{vietnam_today, CaptchaSolver};
+use crate::worker::{is_rate_limited, is_token_rejected, vietnam_today, CaptchaSolver};
 use crate::{
     client::TaxClient,
     database::Database,
@@ -152,13 +152,17 @@ impl TaxSyncService {
 
                 let message = err.to_string();
 
-                for date in &dates {
-                    let _ = invoice_db.set_day_list_failed(
-                        &request.tax_code,
-                        request.invoice_type,
-                        date,
-                        &message,
-                    );
+                // Token bị từ chối không phải lỗi của ngày: worker sẽ lấy
+                // token mới rồi tải lại.
+                if !is_token_rejected(&err) {
+                    for date in &dates {
+                        let _ = invoice_db.set_day_list_failed(
+                            &request.tax_code,
+                            request.invoice_type,
+                            date,
+                            &message,
+                        );
+                    }
                 }
 
                 report_download_progress(
@@ -584,19 +588,24 @@ impl TaxSyncService {
                         break;
                     }
 
-                    // MST đang bị chặn: dừng tại đây, giữ hóa đơn chờ lượt sau
-                    // và nhường cho MST khác.
-                    if err
-                        .downcast_ref::<TaxSyncError>()
-                        .is_some_and(TaxSyncError::is_rate_limited)
-                    {
+                    // MST đang bị chặn hoặc token hết hiệu lực: dừng tại đây,
+                    // giữ hóa đơn chờ lượt sau.
+                    let stopped = if is_rate_limited(&err) {
+                        Some("Cơ quan thuế đang tạm chặn, sẽ tự tiếp tục sau")
+                    } else if is_token_rejected(&err) {
+                        Some("Phiên đăng nhập cơ quan thuế hết hiệu lực, sẽ tự đăng nhập lại")
+                    } else {
+                        None
+                    };
+
+                    if let Some(reason) = stopped {
                         report_detail_progress(
                             observer,
                             tax_code,
                             TaskStatus::Failed,
                             processed - 1,
                             total,
-                            "Cơ quan thuế đang tạm chặn, sẽ tự tiếp tục sau",
+                            reason,
                             invoice_type,
                             None,
                             None,

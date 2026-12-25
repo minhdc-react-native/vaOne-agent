@@ -1,4 +1,4 @@
-use super::handlers;
+use super::{handlers, print};
 use crate::services::{web_sync, ws};
 use axum::{
     extract::DefaultBodyLimit,
@@ -15,6 +15,7 @@ pub fn router() -> Router {
         .route("/open_tray_page", post(handlers::open_tray_page))
         .route("/get_printer", get(handlers::get_printers))
         .route("/render_pdf", post(handlers::render_pdf))
+        .merge(print::router())
         .route("/exit", post(handlers::exit_app))
         .merge(ws::router::router())
         .merge(web_sync::router())

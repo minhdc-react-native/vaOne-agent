@@ -10,6 +10,8 @@ pub mod models;
 pub mod secret_store;
 pub mod settings;
 pub mod sync;
+#[cfg(test)]
+mod test_http;
 pub mod worker;
 pub use auth::TaxAuthService;
 pub use worker::TaxSyncWorker;

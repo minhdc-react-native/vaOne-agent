@@ -38,6 +38,10 @@ pub enum TaxSyncError {
     #[error("Authentication failed: {0}")]
     Authentication(String),
 
+    /// HTTP 401: máy chủ không nhận token nữa dù chưa đến hạn đã lưu.
+    #[error("Token bị từ chối (HTTP 401): {0}")]
+    TokenRejected(String),
+
     #[error("Tax service returned an error: {0}")]
     Api(String),
 
@@ -51,6 +55,10 @@ pub enum TaxSyncError {
 impl TaxSyncError {
     pub fn is_rate_limited(&self) -> bool {
         matches!(self, Self::RateLimited { .. })
+    }
+
+    pub fn is_token_rejected(&self) -> bool {
+        matches!(self, Self::TokenRejected(_))
     }
 }
 

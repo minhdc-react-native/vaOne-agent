@@ -57,6 +57,7 @@ impl SyncObserver for ConsoleSyncObserver {
             if app.state::<ProgressStore>().update(progress.clone()) {
                 tray_status::refresh(app);
             }
+            web_sync::notify_activity(&progress.tax_code);
 
             // Gửi event realtime.
             if let Err(error) = app.emit("tax-sync-progress", &progress) {

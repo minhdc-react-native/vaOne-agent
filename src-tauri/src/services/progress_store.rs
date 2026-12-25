@@ -29,6 +29,14 @@ impl ProgressStore {
         self.tasks.lock().unwrap().clear();
     }
 
+    /// Tác vụ đang chạy của một mã số thuế, thứ tự cố định để giao diện không nhảy dòng.
+    pub fn running_of(&self, tax_code: &str) -> Vec<TaskProgress> {
+        let mut tasks = self.get_running();
+        tasks.retain(|t| t.tax_code == tax_code);
+        tasks.sort_by_key(|t| t.task.label());
+        tasks
+    }
+
     pub fn get_running(&self) -> Vec<TaskProgress> {
         self.tasks.lock().unwrap().values().cloned().collect()
     }

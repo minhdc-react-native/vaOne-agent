@@ -5,6 +5,8 @@ use tauri::Manager;
 pub fn navigate_to_route(route: &str) {
     if let Some(app) = APP_HANDLE.get() {
         if let Some(window) = app.get_webview_window("main") {
+            // Cửa sổ đang thu nhỏ thì set_focus không đưa lên được.
+            let _ = window.unminimize();
             let current = CURRENT_ROUTE.get().unwrap().lock().unwrap().clone();
             if current == route {
                 let _ = window.set_focus();

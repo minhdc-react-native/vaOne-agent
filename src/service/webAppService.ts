@@ -9,6 +9,8 @@ export interface IWebAppStats {
     autoSync?: boolean;
     /** Tự động đồng bộ về chính cửa hàng này. */
     autoSyncHere?: boolean;
+    /** Tray không tự đẩy (không bật, hoặc bật mà đang tạm dừng): được đồng bộ qua web. */
+    webCanSync?: boolean;
     typeApp?: string;
     total?: number;
     pendingDetail?: number;

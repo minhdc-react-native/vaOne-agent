@@ -2,14 +2,14 @@ use axum::extract::ws::{Message, WebSocket};
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::mpsc;
 
-use crate::state::WsState;
+use crate::state::{WsClient, WsState};
 
-pub async fn handle_socket(socket: WebSocket, state: WsState) {
+pub async fn handle_socket(socket: WebSocket, state: WsState, origin: String) {
     let (mut sender, mut receiver) = socket.split();
 
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
 
-    state.add_client(tx);
+    state.add_client(WsClient { origin, tx });
 
     // Task gửi dữ liệu từ server -> client
     let send_task = tokio::spawn(async move {

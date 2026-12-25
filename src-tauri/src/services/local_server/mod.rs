@@ -1,4 +1,5 @@
 pub mod handlers;
+pub mod print;
 pub mod routes;
 pub mod types;
 use axum::serve;

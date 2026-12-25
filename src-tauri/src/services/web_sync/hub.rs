@@ -1,7 +1,10 @@
 //! Sổ các trang web vaShop đang kết nối và quyền đẩy hóa đơn theo mã số thuế.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Mutex, MutexGuard,
+};
 use std::time::Duration;
 
 use anyhow::{anyhow, Result};
@@ -68,6 +71,8 @@ struct Inner {
 #[derive(Default)]
 pub struct WebSyncHub {
     inner: Mutex<Inner>,
+    /// Dịch vụ đồng bộ của tray đang chạy (không bị tạm dừng).
+    service_running: AtomicBool,
 }
 
 fn is_app(client: &Client, tax_code: &str, store_code: &str) -> bool {
@@ -94,7 +99,27 @@ pub fn is_target_store(account: &TaxAccount, store_code: &str) -> bool {
         && access_code.eq_ignore_ascii_case(store_code.trim())
 }
 
+/// Web có được tự đẩy hóa đơn của mã số thuế này không, khi cả tray và web đều
+/// có thể bật tự động đồng bộ. Mỗi lúc chỉ một bên đẩy, tray được ưu tiên:
+/// - Tray không bật: web đẩy.
+/// - Tray bật về chính cửa hàng này: web chỉ đẩy thay khi tray không chạy được
+///   (tạm dừng dịch vụ, tắt tài khoản), nếu không hóa đơn sẽ không ai đẩy.
+/// - Tray bật sang nơi khác: web không đẩy, kể cả lúc tray tạm dừng, vì mỗi hóa
+///   đơn chỉ được đồng bộ về một nơi và người dùng đã chọn nơi đó.
+pub fn web_can_sync(account: &TaxAccount, store_code: &str, service_running: bool) -> bool {
+    !account.auto_sync
+        || (is_target_store(account, store_code) && !(account.enabled && service_running))
+}
+
 impl WebSyncHub {
+    pub fn set_service_running(&self, running: bool) {
+        self.service_running.store(running, Ordering::SeqCst);
+    }
+
+    pub fn service_running(&self) -> bool {
+        self.service_running.load(Ordering::SeqCst)
+    }
+
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -166,10 +191,19 @@ impl WebSyncHub {
 
     /// Báo cho các trang đang mở MST này tải lại số liệu.
     pub fn notify_changed(&self, tax_code: &str) {
-        let message = json!({ "type": "statsChanged" }).to_string();
+        self.broadcast(tax_code, &json!({ "type": "statsChanged" }));
+    }
+
+    /// Gửi một tin tới mọi trang đang mở MST này.
+    pub fn broadcast(&self, tax_code: &str, message: &Value) {
+        let message = message.to_string();
         for client in self.lock().clients.iter().filter(|c| c.tax_code == tax_code) {
             let _ = client.tx.send(message.clone());
         }
+    }
+
+    pub fn has_client(&self, tax_code: &str) -> bool {
+        self.lock().clients.iter().any(|c| c.tax_code == tax_code)
     }
 
     /// Web xin quyền tự đồng bộ. False khi bên khác đang đẩy MST này.

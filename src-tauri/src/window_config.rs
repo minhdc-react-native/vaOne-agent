@@ -11,7 +11,7 @@ pub fn get_window_size(id: &str) -> Option<(f64, f64)> {
         "loginEmpty" => Some((250.0, 150.0)),
         "blank" => Some((10.0, 10.0)),
         "update" => Some((330.0, 120.0)),
-        "quit" => Some((350.0, 180.0)),
+        "quit" => Some((400.0, 220.0)),
         "progressTask" => Some((400.0, 430.0)),
         _ => None,
     }

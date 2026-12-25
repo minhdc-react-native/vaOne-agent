@@ -7,7 +7,6 @@ use crate::services::update::{self, update_in_place};
 use crate::state::APP_HANDLE;
 use crate::state::APP_STATE;
 use crate::state::CURRENT_ROUTE;
-use crate::state::WS_STATE;
 use crate::utils::public::navigate_to_route;
 use crate::window_config;
 use captcha_db::DATABASE_NAME;
@@ -62,9 +61,7 @@ pub fn quit_app(app: tauri::AppHandle) {
 
 #[tauri::command]
 pub fn call_emit_event(event: String, tenant_id: String, data: Value) -> Result<(), String> {
-    if let Some(ws) = WS_STATE.get() {
-        ws.broadcast_json(&event, &tenant_id, &data);
-    }
+    crate::state::emit_tenant_event(&event, &tenant_id, &data);
 
     Ok(())
 }

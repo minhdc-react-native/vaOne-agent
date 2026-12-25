@@ -913,7 +913,8 @@ impl TaxAuthService {
             );
 
             return match status.as_u16() {
-                401 | 403 => Err(TaxSyncError::Authentication(message).into()),
+                401 => Err(TaxSyncError::TokenRejected(message)),
+                403 => Err(TaxSyncError::Authentication(message).into()),
                 _ => Err(TaxSyncError::Api(message).into()),
             };
         }

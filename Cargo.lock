@@ -4384,6 +4384,7 @@ name = "printer-core"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "lopdf",
  "once_cell",
  "pdfium-render",
  "serde",

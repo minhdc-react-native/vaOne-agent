@@ -4,12 +4,13 @@
 //! Tin đầu tiên phải là `hello` kèm mã số thuế; kết nối chỉ đọc được dữ liệu
 //! của mã số thuế đó. Tray chủ động gửi `statsChanged` khi số liệu đổi và
 //! `saveInvoices` khi cần web lưu hóa đơn; web trả lời bằng `saveResult`.
+//! `activity` kèm các tác vụ đang chạy được gửi khi vừa kết nối và mỗi khi đổi.
 
 pub mod hub;
 #[cfg(test)]
 mod tests;
 
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use axum::{
     extract::ws::{Message, WebSocket, WebSocketUpgrade},
@@ -26,14 +27,16 @@ use tokio::sync::mpsc;
 use vaone_tax_sync::{
     database::Database,
     db::invoice_database::{InvoiceDatabase, InvoiceDatabaseManager},
-    models::{InvoiceCounts, InvoiceKey, TaxAccount, UnsyncedFilter},
+    models::{InvoiceCounts, InvoiceKey, TaskProgress, TaxAccount, UnsyncedFilter},
     worker::upload_payload,
 };
 
 use crate::commands::system::run_blocking;
+use crate::services::progress_store::ProgressStore;
 use crate::services::worker_manage::TaxSyncWorkerManager;
 use crate::state::{APP_HANDLE, WEB_APPS_MENU};
-use hub::{is_target_store, WebSyncHub};
+use crate::utils::public::navigate_to_route;
+use hub::{is_target_store, web_can_sync, WebSyncHub};
 
 /// Các trang web được phép đọc hóa đơn. Mọi trang khác bị từ chối vì server
 /// này nghe trên máy người dùng, trang nào mở trong trình duyệt cũng gọi được.
@@ -50,6 +53,58 @@ pub fn hub() -> Arc<WebSyncHub> {
 
 pub fn notify_changed(tax_code: &str) {
     HUB.notify_changed(tax_code);
+    emit_changed();
+}
+
+/// Tin `activity`: dịch vụ có đang chạy và các tác vụ của mã số thuế này.
+fn activity_message(running: bool, tasks: &[TaskProgress]) -> Value {
+    let tasks: Vec<Value> = tasks
+        .iter()
+        .map(|t| {
+            json!({
+                "task": t.task,
+                "completed": t.completed,
+                "total": t.total,
+                "invoiceTypes": t.invoice_types,
+                "fromDate": t.invoice_date,
+                "toDate": t.invoice_date_to,
+            })
+        })
+        .collect();
+    json!({ "type": "activity", "data": { "running": running, "tasks": tasks } })
+}
+
+/// Gửi các tác vụ đang chạy tới những trang đang mở mã số thuế này.
+pub fn notify_activity(tax_code: &str) {
+    // Đọc và gửi trong cùng một khóa: nhiều tác vụ báo cùng lúc thì tin gửi sau
+    // luôn là tin mới hơn, trang web không bị kẹt ở danh sách cũ.
+    static ORDER: Mutex<()> = Mutex::new(());
+    let _order = ORDER.lock().unwrap_or_else(|e| e.into_inner());
+
+    if !HUB.has_client(tax_code) {
+        return;
+    }
+    let Some(app) = APP_HANDLE.get() else { return };
+    let (Some(manager), Some(store)) = (
+        app.try_state::<TaxSyncWorkerManager>(),
+        app.try_state::<ProgressStore>(),
+    ) else {
+        return;
+    };
+    let message = activity_message(manager.is_running(), &store.running_of(tax_code));
+    HUB.broadcast(tax_code, &message);
+}
+
+/// Dịch vụ vừa chạy hoặc dừng: báo cho mọi trang, kèm số liệu vì bên được
+/// quyền tự động đồng bộ (tray hay web) có thể đã đổi.
+pub fn service_changed(running: bool) {
+    HUB.set_service_running(running);
+    let tax_codes: std::collections::BTreeSet<String> =
+        HUB.web_apps().into_iter().map(|a| a.tax_code).collect();
+    for tax_code in tax_codes {
+        notify_activity(&tax_code);
+        HUB.notify_changed(&tax_code);
+    }
     emit_changed();
 }
 
@@ -81,7 +136,7 @@ pub fn router() -> Router {
     Router::new().route("/web-sync", get(upgrade))
 }
 
-fn origin_allowed(origin: &str) -> bool {
+pub(crate) fn origin_allowed(origin: &str) -> bool {
     if WEB_ORIGINS.contains(&origin) {
         return true;
     }
@@ -279,6 +334,7 @@ async fn hello(
     };
     *session = Some(new_session.clone());
     connections_changed();
+    notify_activity(&new_session.tax_code);
 
     let stats = run_blocking(move || Ok(new_session.stats()))
         .await
@@ -318,6 +374,11 @@ impl Session {
                     "delayMs": settings.upload_delay_ms,
                 }))
             }
+            // Chỉ mở đúng một trang cố định, web không chọn được trang khác.
+            "openDashboard" => {
+                navigate_to_route("/dashboard");
+                Ok(Value::Null)
+            }
             "pullInvoices" => self.pull(parse(data)?),
             "markResult" => self.mark(parse(data)?),
             _ => Err(ApiError::new("BAD_REQUEST", format!("Không hỗ trợ {kind}"))),
@@ -327,6 +388,10 @@ impl Session {
     pub(crate) fn account(&self) -> Result<Option<TaxAccount>, ApiError> {
         let accounts = self.db.get_tax_accounts().map_err(internal)?;
         Ok(accounts.into_iter().find(|a| a.tax_code == self.tax_code))
+    }
+
+    fn web_can_sync(&self, account: &TaxAccount) -> bool {
+        web_can_sync(account, &self.store_code, self.hub.service_running())
     }
 
     pub(crate) fn invoice_db(&self) -> Result<InvoiceDatabase, ApiError> {
@@ -363,6 +428,7 @@ impl Session {
             "typeApp": account.type_app,
             // Tự động đồng bộ về chính cửa hàng đang mở hay về nơi khác.
             "autoSyncHere": account.auto_sync && is_target_store(&account, &self.store_code),
+            "webCanSync": self.web_can_sync(&account),
             "authError": account.auth_blocked.then(|| account.last_auth_error.unwrap_or_default()),
             // SQLite lưu giờ UTC dạng "YYYY-MM-DD HH:MM:SS".
             "lastScanAt": account.updated_at.map(|t| t.replacen(' ', "T", 1) + "Z"),
@@ -389,7 +455,7 @@ impl Session {
         }
         // Kiểm tra sau khi giữ quyền để không chen vào lượt tự động vừa bật.
         let result = (|| {
-            if self.account()?.is_some_and(|a| a.auto_sync) {
+            if self.account()?.is_some_and(|a| !self.web_can_sync(&a)) {
                 return Err(ApiError::new("AUTO_SYNC_ON", "Tự động đồng bộ đang bật"));
             }
             db.get_unsynced_by_keys(&request.keys).map_err(internal)
