@@ -7,10 +7,8 @@ use std::path::PathBuf;
 
 use axum::{
     body::Bytes,
-    extract::{Query, Request},
+    extract::Query,
     http::StatusCode,
-    middleware::{from_fn, Next},
-    response::Response,
     routing::post,
     Json, Router,
 };
@@ -19,7 +17,6 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::models::system::PrintResponse;
-use crate::services::{web_sync::origin_allowed, ws::server::request_origin};
 
 const MAX_COPIES: u32 = 99;
 
@@ -29,16 +26,6 @@ pub fn router() -> Router {
     Router::new()
         .route("/pdf_info", post(pdf_info))
         .route("/print_pdf", post(print_pdf))
-        .route_layer(from_fn(require_web_origin))
-}
-
-/// Chỉ trang web của mình được in: server nghe trên máy người dùng nên trang
-/// nào mở trong trình duyệt cũng gọi tới được.
-async fn require_web_origin(request: Request, next: Next) -> Result<Response, StatusCode> {
-    match request_origin(request.headers()) {
-        Some(origin) if origin_allowed(&origin) => Ok(next.run(request).await),
-        _ => Err(StatusCode::FORBIDDEN),
-    }
 }
 
 #[derive(Serialize)]
@@ -142,7 +129,8 @@ mod tests {
     async fn checks_origin_and_pdf() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        let app = router().layer(tower_http::cors::CorsLayer::permissive());
+        crate::state::init_ws_state();
+        let app = crate::services::local_server::routes::router();
         let server = tokio::spawn(async move { axum::serve(listener, app).await });
         let post = |path: &str, origin: Option<&str>| {
             let mut request = reqwest::Client::new()

@@ -21,3 +21,7 @@ dist-ssr
 # Env
 .env
 .env.*
+
+# Signing secrets
+/update/private.key
+/update/key-update.txt
