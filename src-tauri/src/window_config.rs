@@ -6,8 +6,9 @@ pub fn get_window_size(id: &str) -> Option<(f64, f64)> {
         "report" => Some((1000.0, 800.0)),
         "loginTct" => Some((380.0, 540.0)),
         "getInvoiceTct" => Some((400.0, 540.0)),
-        "loginMInvoice" => Some((320.0, 344.0)),
-        "loginSaveInvoice" => Some((320.0, 344.0)),
+        // Vừa khít SupplierLoginForm; đổi nội dung form thì đo lại chiều cao.
+        "loginMInvoice" => Some((320.0, 307.0)),
+        "loginSaveInvoice" => Some((320.0, 307.0)),
         "loginEmpty" => Some((250.0, 150.0)),
         "blank" => Some((10.0, 10.0)),
         "update" => Some((330.0, 120.0)),

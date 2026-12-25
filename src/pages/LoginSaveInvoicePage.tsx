@@ -3,10 +3,8 @@ import { hideWindow, IWindowConfig } from "../components/AppWindow";
 import SupplierLoginForm from "../components/SupplierLoginForm";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getDelayRequest, ILogin, useAppStore } from "../stores/app.store";
-import { dialog } from "../service/dialog.service";
-import { saveInvoiceService } from "../api/services/saveInvoice.service";
 import { useLocation } from "react-router-dom";
-import { findActiveSupplier, requestSupplierToken } from "../service/supplierLogin";
+import { findActiveSupplier, loginSupplier, requestSupplierToken } from "../service/supplierLogin";
 interface IProgs {
     params: Record<string, any>
 }
@@ -93,16 +91,13 @@ export default function LoginSaveInvoicePage({ params }: IProgs) {
     }, [login, location.key]);
 
     const handleLogin = async (password: string, remember: boolean) => {
-        const res = await saveInvoiceService.apiToken({
+        const res = await loginSupplier({
+            source: "SAVE-INVOICE",
             taxCode: params.taxCode,
             username: params.username,
             password,
         });
-        if (!res) return;
-        if (!res.token || !res.id) {
-            await dialog.error(`Tài khoản này không quản lý mã số thuế ${params.taxCode}. Vui lòng kiểm tra lại!`);
-            return;
-        }
+        if (!res) return `Tài khoản này không quản lý mã số thuế ${params.taxCode}. Vui lòng kiểm tra lại.`;
         saveLogin(res, remember ? password : "");
     };
 

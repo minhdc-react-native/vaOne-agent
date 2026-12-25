@@ -106,7 +106,7 @@ impl SupplierLogin {
         Ok(res["items"].as_array().cloned().unwrap_or_default())
     }
 
-    /// Như `mInvoiceService.apiToken` của trang đăng nhập.
+    /// Như `mInvoiceService.requestToken` của trang đăng nhập.
     async fn m_smi_token(&self) -> Result<Option<(String, String)>, String> {
         let url = format!("{}/api/users/login", self.host);
         let user = http::post(&url, &self.body(), None, Some(REQUEST_DELAY_MS), None).await?;
@@ -116,7 +116,7 @@ impl SupplierLogin {
         Ok(token.map(|token| (token, id)))
     }
 
-    /// Như `saveInvoiceService.apiToken` của trang đăng nhập.
+    /// Như `saveInvoiceService.requestToken` của trang đăng nhập.
     async fn save_invoice_token(&self) -> Result<Option<(String, String)>, String> {
         let url = format!("{}/api/users/api-token", self.host);
         let res = http::post(&url, &self.body(), None, Some(REQUEST_DELAY_MS), None).await?;

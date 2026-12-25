@@ -3,6 +3,8 @@ import AppWindow, { IWindowConfig } from "./AppWindow";
 import Button from "./Button";
 import Input from "./Input";
 import Switch from "./Switch";
+import { dialog } from "../service/dialog.service";
+import { supplierLoginError } from "../service/supplierLogin";
 
 interface IProps {
     config: IWindowConfig;
@@ -11,7 +13,8 @@ interface IProps {
     taxCode: string;
     username: string;
     defaultPassword: string;
-    onLogin: (password: string, remember: boolean) => Promise<void>;
+    /** Trả về câu báo lỗi nếu tài khoản không dùng được; lỗi gọi máy chủ thì throw. */
+    onLogin: (password: string, remember: boolean) => Promise<string | void>;
 }
 
 /** Cửa sổ đăng nhập nhà cung cấp hóa đơn; tên đăng nhập do web khai báo. */
@@ -29,11 +32,16 @@ export default function SupplierLoginForm({ config, name, logo, taxCode, usernam
             return;
         }
         setLoading(true);
+        let failure: string | void;
         try {
-            await onLogin(password, remember);
+            failure = await onLogin(password, remember);
+        } catch (e) {
+            failure = supplierLoginError(e);
         } finally {
             setLoading(false);
         }
+        // Mở sau khi nút ngừng quay, không chờ người dùng đóng hộp thoại.
+        if (failure) void dialog.error(failure, "Lỗi đăng nhập");
     };
 
     return (
@@ -48,12 +56,13 @@ export default function SupplierLoginForm({ config, name, logo, taxCode, usernam
                 </div>
                 <Input label="Tên đăng nhập" aria-label="Tên đăng nhập" value={username} readOnly classInput="bg-gray-50" />
                 <Input
-                    label="Mật khẩu"
+                    // Lỗi nằm cùng dòng với nhãn để cửa sổ không phải chừa chỗ bên dưới.
+                    label={<>Mật khẩu{error && <span role="alert" className="ml-auto text-xs font-normal text-red-500">{error}</span>}</>}
                     aria-label="Mật khẩu"
                     password
                     autoFocus
                     value={password}
-                    error={error}
+                    classInput={error ? "border-red-500" : undefined}
                     onChange={(e) => {
                         setPassword(e.target.value);
                         setError("");

@@ -1,6 +1,4 @@
-import axios from "axios";
 import { invoke } from "@tauri-apps/api/core";
-import { dialog } from "../../service/dialog.service";
 interface IInfoLogin {
     taxCode: string;
     username: string;
@@ -46,18 +44,4 @@ export const mInvoiceService = {
 
         return { token, id } as ILoginRequest;
     },
-    async apiToken(data: IInfoLogin) {
-        try {
-            return await mInvoiceService.requestToken(data);
-        } catch (e) {
-            let errorMessage = "Đã xảy ra lỗi. Vui lòng kiểm tra lại!";
-            if (axios.isAxiosError(e)) {
-                errorMessage =
-                    e.response?.data?.message ??
-                    e.message;
-            }
-            await dialog.error(errorMessage);
-            return null;
-        }
-    }
 }

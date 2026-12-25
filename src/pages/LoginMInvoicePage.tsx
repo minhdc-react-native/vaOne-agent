@@ -4,9 +4,7 @@ import SupplierLoginForm from "../components/SupplierLoginForm";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getDelayRequest, ILogin, useAppStore } from "../stores/app.store";
 import { useLocation } from "react-router-dom";
-import { findActiveSupplier, requestSupplierToken } from "../service/supplierLogin";
-import { dialog } from "../service/dialog.service";
-import { mInvoiceService } from "../api/services/mInvoice.service";
+import { findActiveSupplier, loginSupplier, requestSupplierToken } from "../service/supplierLogin";
 interface IProgs {
     params: Record<string, any>
 }
@@ -92,16 +90,13 @@ export default function LoginMInvoicePage({ params }: IProgs) {
     }, [login, location.key]);
 
     const handleLogin = async (password: string, remember: boolean) => {
-        const res = await mInvoiceService.apiToken({
+        const res = await loginSupplier({
+            source: "M-SMI",
             taxCode: params.taxCode,
             username: params.username,
             password,
         });
-        if (!res) return;
-        if (!res.token) {
-            await dialog.error("Tài khoản chưa có mã truy cập (API token). Vui lòng tạo trên trang M-Invoice rồi đăng nhập lại!");
-            return;
-        }
+        if (!res) return "Tài khoản chưa có mã truy cập (API token). Vui lòng tạo trên trang M-Invoice rồi đăng nhập lại.";
         saveLogin(res, remember ? password : "");
     };
 
