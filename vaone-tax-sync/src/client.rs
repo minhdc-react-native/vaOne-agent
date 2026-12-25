@@ -26,6 +26,10 @@ const URL_EXPORT_XML: &str = "https://hoadondientu.gdt.gov.vn/api/query/invoices
 const URL_SCO_EXPORT_XML: &str =
     "https://hoadondientu.gdt.gov.vn/api/sco-query/invoices/export-xml";
 
+const URL_DETAIL: &str = "https://hoadondientu.gdt.gov.vn/api/query/invoices/detail";
+
+const URL_SCO_DETAIL: &str = "https://hoadondientu.gdt.gov.vn/api/sco-query/invoices/detail";
+
 const PAGE_SIZE: usize = 50;
 
 // pub async fn request_delay(delay_ms: u64) {
@@ -41,6 +45,51 @@ fn status_error(status: StatusCode) -> anyhow::Error {
     } else {
         anyhow::anyhow!("Tax API returned HTTP {}", status)
     }
+}
+
+/// URL lấy chi tiết JSON; hóa đơn máy tính tiền (loại 3, 4) dùng API riêng.
+fn detail_url(invoice_type: u8) -> &'static str {
+    match invoice_type {
+        3 | 4 => URL_SCO_DETAIL,
+        _ => URL_DETAIL,
+    }
+}
+
+/// Đọc XML trong file ZIP cơ quan thuế trả về.
+///
+/// Trả None chỉ khi ZIP đọc được nhưng không có dữ liệu XML. ZIP hỏng là lỗi,
+/// để lượt sau tải lại thay vì lấy chi tiết JSON.
+fn xml_from_zip(bytes: Vec<u8>, shdon: i64) -> Result<Option<String>> {
+    if bytes.len() < 4 || bytes[0..2] != [0x50, 0x4B] {
+        return Err(
+            TaxSyncError::Api(format!("Response không phải ZIP hợp lệ, shdon={shdon}")).into(),
+        );
+    }
+
+    let mut archive = ZipArchive::new(Cursor::new(bytes))
+        .map_err(|err| TaxSyncError::Api(format!("Không đọc được ZIP, shdon={shdon}: {err}")))?;
+
+    for i in 0..archive.len() {
+        let mut file = archive.by_index(i).map_err(|err| {
+            TaxSyncError::Api(format!(
+                "Không đọc được file trong ZIP, shdon={shdon}: {err}"
+            ))
+        })?;
+
+        if !file.name().to_ascii_lowercase().ends_with(".xml") {
+            continue;
+        }
+
+        let mut content = String::new();
+        file.read_to_string(&mut content).map_err(|err| {
+            TaxSyncError::Api(format!("Không đọc được XML, shdon={shdon}: {err}"))
+        })?;
+        if !content.trim().is_empty() {
+            return Ok(Some(content));
+        }
+    }
+
+    Ok(None)
 }
 
 pub struct TaxClient {
@@ -440,7 +489,14 @@ impl TaxClient {
 
         let khmshdon = invoice["khmshdon"].as_i64().context("Missing khmshdon")?;
 
-        self.fetch_detail_by_key(nbmst, khhdon, shdon, khmshdon, token)
+        let invoice_type = u8::try_from(
+            invoice["invoice_type"]
+                .as_u64()
+                .context("Missing invoice_type")?,
+        )
+        .context("invoice_type vượt phạm vi u8")?;
+
+        self.fetch_detail_by_key(nbmst, khhdon, shdon, khmshdon, invoice_type, token)
             .await
     }
 
@@ -482,7 +538,7 @@ impl TaxClient {
         }
 
         let detail = self
-            .fetch_detail_by_key(nbmst, khhdon, shdon, khmshdon, token)
+            .fetch_detail_by_key(nbmst, khhdon, shdon, khmshdon, invoice_type, token)
             .await?;
 
         Ok((Some(detail), None))
@@ -494,10 +550,10 @@ impl TaxClient {
         khhdon: &str,
         shdon: i64,
         khmshdon: i64,
+        invoice_type: u8,
         token: &str,
     ) -> Result<Value> {
-        let mut url =
-            reqwest::Url::parse("https://hoadondientu.gdt.gov.vn/api/query/invoices/detail")?;
+        let mut url = reqwest::Url::parse(detail_url(invoice_type))?;
 
         url.query_pairs_mut()
             .append_pair("nbmst", nbmst)
@@ -540,43 +596,16 @@ impl TaxClient {
                 )
                 .await?;
 
-            if bytes.len() < 4 || bytes[0..2] != [0x50, 0x4B] {
-                return Err(TaxSyncError::Api(format!(
-                    "Response không phải ZIP hợp lệ, shdon={shdon}"
-                ))
-                .into());
-            }
-
-            let cursor = Cursor::new(bytes);
-
-            let mut archive = ZipArchive::new(cursor).map_err(|err| {
-                TaxSyncError::Api(format!("Không đọc được ZIP, shdon={shdon}: {err}"))
-            })?;
-
-            for i in 0..archive.len() {
-                let mut file = archive.by_index(i).map_err(|err| {
-                    TaxSyncError::Api(format!(
-                        "Không đọc được file trong ZIP, shdon={shdon}: {err}"
-                    ))
-                })?;
-
-                if file.name().to_ascii_lowercase().ends_with(".xml") {
-                    let mut content = String::new();
-
-                    file.read_to_string(&mut content).map_err(|err| {
-                        TaxSyncError::Api(format!("Không đọc được XML, shdon={shdon}: {err}"))
-                    })?;
-                    return Ok(Some(content));
-                    // return Ok(Some(STANDARD.encode(content.as_bytes())));
-                }
-            }
-
-            Err(TaxSyncError::Api(format!("Không tìm thấy XML trong ZIP, shdon={shdon}")).into())
+            xml_from_zip(bytes, shdon)
         }
         .await;
 
-        if let Err(ref err) = result {
-            eprintln!("[tax-sync] Lỗi khi lấy XML, shdon={shdon}: {err}");
+        match &result {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                eprintln!("[tax-sync] ZIP không có XML, chuyển sang lấy JSON, shdon={shdon}")
+            }
+            Err(err) => eprintln!("[tax-sync] Lỗi khi lấy XML, shdon={shdon}: {err}"),
         }
 
         result
@@ -588,6 +617,45 @@ mod tests {
     use super::*;
     use crate::settings::SyncSettings;
     use crate::test_http::serve;
+    use std::io::Write;
+    use zip::{write::SimpleFileOptions, ZipWriter};
+
+    fn zip_of(files: &[(&str, &str)]) -> Vec<u8> {
+        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, content) in files {
+            zip.start_file(*name, SimpleFileOptions::default()).unwrap();
+            zip.write_all(content.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn only_a_readable_zip_without_xml_falls_back_to_json() {
+        let xml = |files: &[(&str, &str)]| xml_from_zip(zip_of(files), 1).unwrap();
+
+        assert_eq!(
+            xml(&[("invoice.html", "x"), ("invoice.XML", "<x/>")]).as_deref(),
+            Some("<x/>")
+        );
+        // Không có dữ liệu XML: None để lấy chi tiết JSON.
+        assert_eq!(xml(&[]), None);
+        assert_eq!(xml(&[("invoice.html", "x")]), None);
+        assert_eq!(xml(&[("invoice.xml", " \n")]), None);
+
+        // Phản hồi hỏng: báo lỗi để lượt sau tải lại XML.
+        let mut cut = zip_of(&[("invoice.xml", "<x/>")]);
+        cut.truncate(cut.len() / 2);
+        for bytes in [Vec::new(), b"{}".to_vec(), b"<html></html>".to_vec(), cut] {
+            assert!(xml_from_zip(bytes, 1).is_err());
+        }
+    }
+
+    #[test]
+    fn cash_register_invoices_use_their_own_detail_api() {
+        for (invoice_type, sco) in [(1, false), (2, false), (3, true), (4, true)] {
+            assert_eq!(detail_url(invoice_type).contains("/sco-query/"), sco);
+        }
+    }
 
     #[tokio::test]
     async fn only_http_401_means_the_token_was_rejected() {
