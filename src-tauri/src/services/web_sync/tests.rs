@@ -123,15 +123,15 @@ fn activity_reaches_only_pages_of_that_tax_code() {
         status,
         completed: 3,
         total: Some(10),
-        message: String::new(),
+        message: "Đang tải".into(),
         invoice_type: 1,
         invoice_types: vec![1],
         invoice_date: Some("2026-12-20".into()),
         invoice_date_to: None,
-        invoice_number: None,
-        invoice_serial: None,
+        invoice_number: Some(125),
+        invoice_serial: Some("C26TAA".into()),
         success: None,
-        error: None,
+        error: Some("Lỗi mạng".into()),
         current_invoice: None,
     };
     store.update(progress(TAX, TaskStatus::Running));
@@ -148,6 +148,7 @@ fn activity_reaches_only_pages_of_that_tax_code() {
         json!({ "type": "activity", "data": { "running": true, "tasks": [{
             "task": "download", "completed": 3, "total": 10,
             "invoiceTypes": [1], "fromDate": "2026-12-20", "toDate": null,
+            "message": "Đang tải", "invoiceSerial": "C26TAA", "invoiceNumber": 125, "error": "Lỗi mạng",
         }] } })
     );
     assert!(other.try_recv().is_err());

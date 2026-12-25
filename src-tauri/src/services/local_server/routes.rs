@@ -76,6 +76,7 @@ mod tests {
             (Method::POST, "/render_pdf"),
             (Method::POST, "/pdf_info"),
             (Method::POST, "/print_pdf"),
+            (Method::POST, "/open_drawer"),
             (Method::POST, "/exit"),
         ] {
             for origin in [

@@ -11,3 +11,15 @@ pub fn print_pdf(_options: PrintOptions, _pdf_path: &str) -> Result<i32> {
         "Chưa hỗ trợ in trên Linux.".into(),
     ))
 }
+
+pub(crate) fn render_gray(
+    _pdf: &[u8],
+    _pages: &[usize],
+    _width: usize,
+) -> Result<Vec<crate::escpos::GrayPage>> {
+    Err(PrinterError::Message("Chưa hỗ trợ in trên Linux.".into()))
+}
+
+pub(crate) fn print_raw(_printer: Option<&str>, _data: &[u8]) -> Result<()> {
+    Err(PrinterError::Message("Chưa hỗ trợ in trên Linux.".into()))
+}

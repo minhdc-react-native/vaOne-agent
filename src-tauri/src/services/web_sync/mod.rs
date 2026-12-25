@@ -68,6 +68,10 @@ fn activity_message(running: bool, tasks: &[TaskProgress]) -> Value {
                 "invoiceTypes": t.invoice_types,
                 "fromDate": t.invoice_date,
                 "toDate": t.invoice_date_to,
+                "message": t.message,
+                "invoiceSerial": t.invoice_serial,
+                "invoiceNumber": t.invoice_number,
+                "error": t.error,
             })
         })
         .collect();

@@ -1,8 +1,10 @@
 mod error;
+mod escpos;
 mod model;
 mod paper;
 mod state;
 pub use error::*;
+pub use escpos::{open_drawer, print_escpos};
 pub use model::*;
 pub use paper::{AUTO_PAPER, Paper, pdf_papers};
 pub use state::init_pdfium;

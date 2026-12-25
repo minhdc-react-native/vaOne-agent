@@ -1,16 +1,18 @@
 use super::gdi::GdiPrinter;
 use super::printer_status::get_printer_status;
 use crate::paper::{AUTO_PAPER, Paper, no_page_error, parse_page_ranges, place_page};
+use crate::escpos::GrayPage;
 use crate::{PDFIUM_PATH, PrintOptions, PrinterError, PrinterInfo, Result};
 use pdfium_render::prelude::*;
 use std::ptr::null_mut;
 
 use windows::{
     Win32::Graphics::Printing::{
-        EnumPrintersW, GetDefaultPrinterW, PRINTER_ENUM_CONNECTIONS, PRINTER_ENUM_LOCAL,
-        PRINTER_INFO_2W,
+        AbortPrinter, ClosePrinter, DOC_INFO_1W, EndDocPrinter, EnumPrintersW, GetDefaultPrinterW,
+        OpenPrinterW, PRINTER_ENUM_CONNECTIONS, PRINTER_ENUM_LOCAL, PRINTER_HANDLE, PRINTER_INFO_2W,
+        StartDocPrinterW, WritePrinter,
     },
-    core::PWSTR,
+    core::{PCWSTR, PWSTR},
 };
 fn pwstr_to_string(ptr: PWSTR) -> String {
     if ptr.is_null() {
@@ -106,19 +108,11 @@ const MAX_RENDER_DPI: i32 = 300;
 /// Chỉ một job in dùng PDFium/GDI tại một thời điểm.
 static PRINT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-pub fn print_pdf(options: PrintOptions, pdf_path: &str) -> Result<i32> {
-    println!("option={:#?}", options);
-
-    let printer_name = options
-        .printer
-        .or_else(get_default_printer_name)
-        .ok_or_else(|| PrinterError::Message("Không tìm thấy máy in".into()))?;
-
-    let status = get_printer_status(&printer_name)?;
-    
+/// Từ chối in khi máy in đang báo lỗi.
+fn check_ready(printer_name: &str) -> Result<()> {
+    let status = get_printer_status(printer_name)?;
     println!("status printer={:#?} printer_name={}", status, printer_name);
 
-    // Máy in đang có lỗi
     if status.has_error {
         let message = if !status.messages.is_empty() {
             status.messages.join(", ")
@@ -130,20 +124,127 @@ pub fn print_pdf(options: PrintOptions, pdf_path: &str) -> Result<i32> {
 
         return Err(PrinterError::Message(message));
     }
+    Ok(())
+}
+
+/// Chỉ gọi khi đang giữ PRINT_LOCK.
+fn load_pdfium() -> Result<Pdfium> {
+    let pdfium_path = PDFIUM_PATH.get().ok_or_else(|| {
+        PrinterError::Message("PDFium chưa được khởi tạo. Hãy gọi init_pdfium() trước.".into())
+    })?;
+
+    Pdfium::bind_to_library(pdfium_path)
+        .map(Pdfium::new)
+        .map_err(|e| PrinterError::Message(e.to_string()))
+}
+
+/// `pages`: chỉ số trang tính từ 0. Trang được co giãn cho vừa `width` điểm.
+pub(crate) fn render_gray(pdf: &[u8], pages: &[usize], width: usize) -> Result<Vec<GrayPage>> {
+    let failed = |e: PdfiumError| PrinterError::Message(e.to_string());
+    let _print_guard = PRINT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let pdfium = load_pdfium()?;
+    let document = pdfium
+        .load_pdf_from_byte_slice(pdf, None)
+        .map_err(failed)?;
+
+    pages
+        .iter()
+        .map(|&index| {
+            let page = document.pages().get(index as u16).map_err(failed)?;
+            let height = (page.height().value * width as f32 / page.width().value).ceil() as i32;
+            let bitmap = page
+                .render_with_config(
+                    &PdfRenderConfig::new()
+                        .set_target_width(width as i32)
+                        .set_target_height(height),
+                )
+                .map_err(failed)?;
+            if bitmap.width() as usize != width {
+                return Err(PrinterError::Message("Không vẽ được trang PDF.".into()));
+            }
+            let pixels = bitmap
+                .as_rgba_bytes()
+                .chunks_exact(4)
+                .map(|p| ((p[0] as u32 * 77 + p[1] as u32 * 150 + p[2] as u32 * 29) >> 8) as u8)
+                .collect();
+            Ok(GrayPage { width, pixels })
+        })
+        .collect()
+}
+
+/// Gửi nguyên các byte lệnh tới máy in, không qua bộ xử lý của driver.
+pub(crate) fn print_raw(printer: Option<&str>, data: &[u8]) -> Result<()> {
+    let printer = printer
+        .map(str::to_owned)
+        .or_else(get_default_printer_name)
+        .ok_or_else(|| PrinterError::Message("Không tìm thấy máy in".into()))?;
+    check_ready(&printer)?;
+
+    let failed = |step: &str| {
+        let error = windows::core::Error::from_thread();
+        PrinterError::Message(format!("Không gửi được lệnh tới máy in ({step}): {error}"))
+    };
+    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let (name, mut title, mut datatype) = (wide(&printer), wide("vaOne Print"), wide("RAW"));
+
+    unsafe {
+        let mut handle = PRINTER_HANDLE::default();
+        OpenPrinterW(PCWSTR(name.as_ptr()), &mut handle, None)
+            .map_err(|e| PrinterError::Message(e.to_string()))?;
+        let result = (|| {
+            let info = DOC_INFO_1W {
+                pDocName: PWSTR(title.as_mut_ptr()),
+                pOutputFile: PWSTR::null(),
+                pDatatype: PWSTR(datatype.as_mut_ptr()),
+            };
+            if StartDocPrinterW(handle, 1, &info) == 0 {
+                return Err(failed("StartDoc"));
+            }
+            let mut sent = 0;
+            while sent < data.len() {
+                // Mỗi lần không quá 64 KB: có driver từ chối khối lớn hơn.
+                let chunk = &data[sent..data.len().min(sent + 65_536)];
+                let mut written = 0u32;
+                let ok = WritePrinter(
+                    handle,
+                    chunk.as_ptr().cast(),
+                    chunk.len() as u32,
+                    &mut written,
+                );
+                if !ok.as_bool() || written == 0 {
+                    let error = failed("Write");
+                    // Bỏ cả lệnh, không để máy in ra nửa phiếu.
+                    let _ = AbortPrinter(handle);
+                    return Err(error);
+                }
+                sent += written as usize;
+            }
+            if !EndDocPrinter(handle).as_bool() {
+                return Err(failed("EndDoc"));
+            }
+            Ok(())
+        })();
+        let _ = ClosePrinter(handle);
+        result
+    }
+}
+
+pub fn print_pdf(options: PrintOptions, pdf_path: &str) -> Result<i32> {
+    println!("option={:#?}", options);
+
+    let printer_name = options
+        .printer
+        .or_else(get_default_printer_name)
+        .ok_or_else(|| PrinterError::Message("Không tìm thấy máy in".into()))?;
+
+    check_ready(&printer_name)?;
 
     // PDFium không thread-safe, và mỗi job đều init/destroy thư viện.
     // Các lệnh in giờ chạy trong spawn_blocking nên có thể song song:
     // khóa để chỉ một job dùng PDFium + GDI tại một thời điểm.
     let _print_guard = PRINT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
 
-    let pdfium_path = PDFIUM_PATH.get().ok_or_else(|| {
-        PrinterError::Message("PDFium chưa được khởi tạo. Hãy gọi init_pdfium() trước.".into())
-    })?;
-
-    let bindings =
-        Pdfium::bind_to_library(pdfium_path).map_err(|e| PrinterError::Message(e.to_string()))?;
-
-    let pdfium = Pdfium::new(bindings);
+    let pdfium = load_pdfium()?;
 
     let document = pdfium
         .load_pdf_from_file(pdf_path, None)

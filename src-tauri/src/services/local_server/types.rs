@@ -10,6 +10,14 @@ pub struct PingResponse {
     pub success: bool,
 }
 
+/// Để web biết bản plugin và việc nó làm được trước khi dùng. Bản cũ chỉ trả `success`.
+#[derive(Serialize)]
+pub struct AgentPing {
+    pub success: bool,
+    pub version: &'static str,
+    pub features: &'static [&'static str],
+}
+
 #[derive(Deserialize)]
 pub struct MessageRequest {
     pub message: String,

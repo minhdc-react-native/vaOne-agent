@@ -127,7 +127,49 @@ pub fn print_pdf(options: PrintOptions, pdf_path: &str) -> Result<i32> {
         Some(printer) => printer.clone(),
         None => get_default_printer_id()?,
     };
-    let status = get_printer_status(&printer_name)?;
+    check_ready(&printer_name)?;
+
+    if options.paper.as_deref() != Some(AUTO_PAPER) {
+        return submit(&printer_name, options, pdf_path);
+    }
+
+    let pdf = std::fs::read(pdf_path).map_err(|e| PrinterError::Message(e.to_string()))?;
+    let mut job_id = 0;
+    for job in split_by_paper(&options, &pdf_papers(&pdf)?)? {
+        job_id = submit(&printer_name, job, pdf_path)?;
+    }
+    Ok(job_id)
+}
+
+/// Gửi nguyên các byte lệnh tới máy in, không qua bộ xử lý của driver.
+pub(crate) fn print_raw(printer: Option<&str>, data: &[u8]) -> Result<()> {
+    let printer = match printer {
+        Some(printer) => printer.to_owned(),
+        None => get_default_printer_id()?,
+    };
+    check_ready(&printer)?;
+
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let file = std::env::temp_dir().join(format!(
+        "vaone-raw-{}-{}.bin",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    std::fs::write(&file, data).map_err(|e| PrinterError::Message(e.to_string()))?;
+    let result = send_file(
+        &printer,
+        vec![c"raw".to_owned()],
+        vec![c"true".to_owned()],
+        &file.to_string_lossy(),
+    );
+    // CUPS đã chép file vào hàng đợi.
+    let _ = std::fs::remove_file(&file);
+    result.map(|_| ())
+}
+
+/// Từ chối in khi máy in đang báo lỗi.
+fn check_ready(printer_name: &str) -> Result<()> {
+    let status = get_printer_status(printer_name)?;
     println!("status printer={:#?}", status);
     if status.has_error {
         return Err(PrinterError::Message(if !status.messages.is_empty() {
@@ -140,17 +182,7 @@ pub fn print_pdf(options: PrintOptions, pdf_path: &str) -> Result<i32> {
             "Máy in đang gặp lỗi.".into()
         }));
     }
-
-    if options.paper.as_deref() != Some(AUTO_PAPER) {
-        return submit(&printer_name, options, pdf_path);
-    }
-
-    let pdf = std::fs::read(pdf_path).map_err(|e| PrinterError::Message(e.to_string()))?;
-    let mut job_id = 0;
-    for job in split_by_paper(&options, &pdf_papers(&pdf)?)? {
-        job_id = submit(&printer_name, job, pdf_path)?;
-    }
-    Ok(job_id)
+    Ok(())
 }
 
 /// Đủ để CUPS khởi động lệnh in và báo trạng thái kết nối.
@@ -192,81 +224,89 @@ fn is_unreachable(reasons: &[String]) -> bool {
 
 /// Gửi một lệnh in tới CUPS.
 fn submit(printer_name: &str, options: PrintOptions, pdf_path: &str) -> Result<i32> {
+    // =========================
+    // Build CUPS options
+    // =========================
+
+    let mut option_names: Vec<CString> = Vec::new();
+    let mut option_values: Vec<CString> = Vec::new();
+
+    // copies
+    if let Some(copies) = options.copies {
+        option_names.push(CString::new("copies").unwrap());
+
+        option_values.push(CString::new(copies.to_string()).unwrap());
+    }
+
+    // duplex
+    if let Some(duplex) = options.duplex {
+        option_names.push(CString::new("sides").unwrap());
+
+        option_values.push(
+            CString::new(if duplex {
+                "two-sided-long-edge"
+            } else {
+                "one-sided"
+            })
+            .unwrap(),
+        );
+    }
+
+    // color
+    if let Some(color) = options.color {
+        option_names.push(CString::new("print-color-mode").unwrap());
+
+        option_values.push(CString::new(if color { "color" } else { "monochrome" }).unwrap());
+    }
+
+    // paper
+    if let Some(paper) = options.paper {
+        option_names.push(CString::new("media").unwrap());
+
+        // Dữ liệu từ request HTTP: chuỗi chứa NUL thì báo lỗi, không panic.
+        option_values.push(
+            CString::new(paper).map_err(|e| PrinterError::Message(e.to_string()))?,
+        );
+    }
+
+    // landscape
+    if let Some(landscape) = options.landscape {
+        option_names.push(CString::new("orientation-requested").unwrap());
+
+        option_values.push(
+            CString::new(if landscape {
+                "4" // landscape
+            } else {
+                "3" // portrait
+            })
+            .unwrap(),
+        );
+    }
+
+    // page ranges
+    if let Some(page_ranges) = options.page_ranges {
+        option_names.push(CString::new("page-ranges").unwrap());
+
+        option_values.push(
+            CString::new(page_ranges).map_err(|e| PrinterError::Message(e.to_string()))?,
+        );
+    }
+
+    send_file(printer_name, option_names, option_values, pdf_path)
+}
+
+/// Gửi một file tới CUPS kèm các tùy chọn (tên và giá trị theo cặp).
+fn send_file(
+    printer_name: &str,
+    option_names: Vec<CString>,
+    option_values: Vec<CString>,
+    path: &str,
+) -> Result<i32> {
     unsafe {
         let printer =
             CString::new(printer_name).map_err(|e| PrinterError::Message(e.to_string()))?;
-
-        let file = CString::new(pdf_path).map_err(|e| PrinterError::Message(e.to_string()))?;
-
+        let file = CString::new(path).map_err(|e| PrinterError::Message(e.to_string()))?;
         let title = CString::new("Print Job").unwrap();
-
-        // =========================
-        // Build CUPS options
-        // =========================
-
-        let mut option_names: Vec<CString> = Vec::new();
-        let mut option_values: Vec<CString> = Vec::new();
-
-        // copies
-        if let Some(copies) = options.copies {
-            option_names.push(CString::new("copies").unwrap());
-
-            option_values.push(CString::new(copies.to_string()).unwrap());
-        }
-
-        // duplex
-        if let Some(duplex) = options.duplex {
-            option_names.push(CString::new("sides").unwrap());
-
-            option_values.push(
-                CString::new(if duplex {
-                    "two-sided-long-edge"
-                } else {
-                    "one-sided"
-                })
-                .unwrap(),
-            );
-        }
-
-        // color
-        if let Some(color) = options.color {
-            option_names.push(CString::new("print-color-mode").unwrap());
-
-            option_values.push(CString::new(if color { "color" } else { "monochrome" }).unwrap());
-        }
-
-        // paper
-        if let Some(paper) = options.paper {
-            option_names.push(CString::new("media").unwrap());
-
-            // Dữ liệu từ request HTTP: chuỗi chứa NUL thì báo lỗi, không panic.
-            option_values.push(
-                CString::new(paper).map_err(|e| PrinterError::Message(e.to_string()))?,
-            );
-        }
-
-        // landscape
-        if let Some(landscape) = options.landscape {
-            option_names.push(CString::new("orientation-requested").unwrap());
-
-            option_values.push(
-                CString::new(if landscape {
-                    "4" // landscape
-                } else {
-                    "3" // portrait
-                })
-                .unwrap(),
-            );
-        }
-
-        // page ranges
-        if let Some(page_ranges) = options.page_ranges {
-            option_names.push(CString::new("page-ranges").unwrap());
-
-            option_values.push(
-                CString::new(page_ranges).map_err(|e| PrinterError::Message(e.to_string()))?,
-            );
-        }
 
         // Convert sang cups_option_t
         let mut cups_options: Vec<cups_option_t> = Vec::new();

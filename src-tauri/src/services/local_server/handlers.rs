@@ -1,3 +1,4 @@
+use super::types::AgentPing;
 use super::types::MessageRequest;
 use super::types::OpenTrayRequest;
 use super::types::PingResponse;
@@ -51,11 +52,13 @@ pub async fn exit_app() -> &'static str {
     "OK"
 }
 
-pub async fn ping() -> Json<PingResponse> {
-    // if let Err(err) = notification::show("vaOne", "Kết nối thành công!") {
-    //     eprintln!("Show notification failed: {}", err);
-    // }
-    Json(PingResponse { success: true })
+pub async fn ping() -> Json<AgentPing> {
+    Json(AgentPing {
+        success: true,
+        version: env!("CARGO_PKG_VERSION"),
+        // jobId: gửi lại cùng mã lệnh in thì không in lần nữa.
+        features: &["jobId", "escpos", "drawer"],
+    })
 }
 
 pub async fn message(Json(req): Json<MessageRequest>) -> Json<PingResponse> {

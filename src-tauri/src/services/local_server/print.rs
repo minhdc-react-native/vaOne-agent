@@ -4,6 +4,7 @@
 //! được để hiển thị, `/print_pdf` in ra máy in với khổ giấy lấy từ chính PDF.
 
 use std::path::PathBuf;
+use std::sync::LazyLock;
 
 use axum::{
     body::Bytes,
@@ -16,6 +17,7 @@ use printer_core::{Paper, PrintOptions, AUTO_PAPER};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::print_jobs::PrintJobs;
 use crate::models::system::PrintResponse;
 
 const MAX_COPIES: u32 = 99;
@@ -26,6 +28,7 @@ pub fn router() -> Router {
     Router::new()
         .route("/pdf_info", post(pdf_info))
         .route("/print_pdf", post(print_pdf))
+        .route("/open_drawer", post(open_drawer))
 }
 
 #[derive(Serialize)]
@@ -59,6 +62,12 @@ struct PrintQuery {
     copies: Option<u32>,
     duplex: Option<bool>,
     page_ranges: Option<String>,
+    /// Mã lệnh in do web đặt, để gửi lại không bị in trùng.
+    job_id: Option<String>,
+    /// In bằng lệnh ESC/POS (máy in nhiệt): số điểm ngang của đầu in.
+    escpos_dots: Option<u32>,
+    /// Cắt giấy sau mỗi trang, chỉ dùng cùng `escpos_dots`.
+    cut: Option<bool>,
 }
 
 impl PrintQuery {
@@ -75,23 +84,67 @@ impl PrintQuery {
     }
 }
 
-async fn print_pdf(Query(query): Query<PrintQuery>, pdf: Bytes) -> ApiResult<PrintResponse> {
-    let options = query.into_options();
-    let result = blocking(move || {
-        printer_core::pdf_papers(&pdf).map_err(|e| e.to_string())?;
-        let file = TempPdf::write(&pdf).map_err(|e| e.to_string())?;
-        let printer = options.printer.clone();
-        printer_core::print_pdf(options, &file.0.to_string_lossy()).map_err(|e| e.to_string())?;
-        Ok::<_, String>(printer_core::wait_until_connected(printer.as_deref()))
-    })
-    .await?;
+async fn print_pdf(Query(mut query): Query<PrintQuery>, pdf: Bytes) -> Json<PrintResponse> {
+    static JOBS: LazyLock<PrintJobs> = LazyLock::new(Default::default);
 
-    Ok(Json(PrintResponse {
+    let job_id = query.job_id.take().filter(|id| !id.is_empty());
+    let print = async move {
+        blocking(move || print_now(query, &pdf))
+            .await
+            .unwrap_or_else(|(_, message)| Err(message))
+    };
+    // Chạy tách khỏi kết nối: web đóng giữa chừng thì vẫn ghi nhận được là đã in.
+    let result = tokio::spawn(async move {
+        match job_id {
+            Some(id) => JOBS.run_once(&id, print).await,
+            None => print.await,
+        }
+    })
+    .await
+    .unwrap_or_else(|e| Err(e.to_string()));
+
+    respond(result)
+}
+
+/// `Ok(false)`: lệnh đang chờ trong hàng đợi vì chưa thấy máy in.
+fn print_now(query: PrintQuery, pdf: &[u8]) -> Result<bool, String> {
+    let escpos = query.escpos_dots.map(|dots| (dots, query.cut.unwrap_or(false)));
+    let options = query.into_options();
+    let printer = options.printer.clone();
+    match escpos {
+        Some((dots, cut)) => printer_core::print_escpos(&options, pdf, dots, cut),
+        None => {
+            printer_core::pdf_papers(pdf).map_err(|e| e.to_string())?;
+            let file = TempPdf::write(pdf).map_err(|e| e.to_string())?;
+            printer_core::print_pdf(options, &file.0.to_string_lossy()).map(|_| ())
+        }
+    }
+    .map_err(|e| e.to_string())?;
+    Ok(printer_core::wait_until_connected(printer.as_deref()))
+}
+
+#[derive(Deserialize)]
+struct DrawerQuery {
+    printer: Option<String>,
+}
+
+async fn open_drawer(Query(query): Query<DrawerQuery>) -> Json<PrintResponse> {
+    let result = blocking(move || {
+        let printer = query.printer.filter(|p| !p.trim().is_empty());
+        printer_core::open_drawer(printer.as_deref()).map_err(|e| e.to_string())
+    })
+    .await
+    .unwrap_or_else(|(_, message)| Err(message));
+    respond(result.map(|_| true))
+}
+
+fn respond(result: Result<bool, String>) -> Json<PrintResponse> {
+    Json(PrintResponse {
         success: result.is_ok(),
         // success + chưa printed: lệnh đang chờ trong hàng đợi vì chưa thấy máy in
         printed: result == Ok(true),
         message: result.err(),
-    }))
+    })
 }
 
 /// Đọc PDF và in mất tới vài giây: chạy ngoài thread của tokio.
@@ -167,6 +220,9 @@ mod tests {
         let reply: serde_json::Value = reply.json().await.unwrap();
         assert_eq!(reply["success"], false);
         assert!(reply["message"].as_str().unwrap().contains("PDF"));
+        let reply = post("/print_pdf?escposDots=576&cut=true&jobId=x", web).await.unwrap();
+        let reply: serde_json::Value = reply.json().await.unwrap();
+        assert!(reply["message"].as_str().unwrap().contains("PDF"));
         server.abort();
     }
 
@@ -177,6 +233,9 @@ mod tests {
             copies: Some(0),
             duplex: Some(true),
             page_ranges: Some("1-2".into()),
+            job_id: None,
+            escpos_dots: None,
+            cut: None,
         }
         .into_options();
         assert_eq!(options.paper.as_deref(), Some(AUTO_PAPER));
