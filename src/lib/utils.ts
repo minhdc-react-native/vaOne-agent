@@ -95,3 +95,18 @@ export const isEmpty = (value: unknown): boolean => {
 export function delay(ms: number = 3000) {
     return new Promise(resolve => setTimeout(resolve, ms));
 }
+
+/** Thời gian SQLite lưu dạng UTC "YYYY-MM-DD HH:MM:SS". */
+export function parseUtc(value: string): Date {
+    return new Date(/[zZ]|[+-]\d{2}:?\d{2}$/.test(value) ? value : `${value.replace(" ", "T")}Z`);
+}
+
+export function formatAgo(value: string): string {
+    const date = parseUtc(value);
+    const minutes = Math.floor((Date.now() - date.getTime()) / 60_000);
+    if (Number.isNaN(minutes)) return "không rõ";
+    if (minutes < 1) return "vừa xong";
+    if (minutes < 60) return `${minutes} phút trước`;
+    if (minutes < 24 * 60) return `${Math.floor(minutes / 60)} giờ trước`;
+    return date.toLocaleDateString("vi-VN");
+}

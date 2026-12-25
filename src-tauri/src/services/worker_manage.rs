@@ -2,8 +2,15 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex,
 };
+use tauri::{Emitter, Manager};
 use tokio_util::sync::CancellationToken;
-use vaone_tax_sync::TaxSyncWorker;
+use vaone_tax_sync::{
+    auth::LoginResponse, error::TaxSyncError, global_request_queue::SlowedTaxCode,
+    models::TaxAccount, settings::SyncSettings, TaxSyncWorker,
+};
+
+use crate::services::{progress_store::ProgressStore, tray_status};
+use crate::state::APP_HANDLE;
 
 pub struct TaxSyncWorkerManager {
     worker: Arc<TaxSyncWorker>,
@@ -41,6 +48,8 @@ impl TaxSyncWorkerManager {
             worker.run_workers(cancel).await;
             running.store(false, Ordering::SeqCst);
         }));
+        drop(task);
+        notify_status(true);
 
         Ok(())
     }
@@ -67,12 +76,33 @@ impl TaxSyncWorkerManager {
 
         self.running.store(false, Ordering::SeqCst);
         *self.cancel.lock().map_err(|e| e.to_string())? = None;
+        notify_status(false);
 
         Ok(())
     }
 
     pub fn is_running(&self) -> bool {
         self.running.load(Ordering::SeqCst)
+    }
+
+    pub async fn check_tax_login(
+        &self,
+        account: &TaxAccount,
+        password: &str,
+    ) -> Result<LoginResponse, TaxSyncError> {
+        self.worker.check_tax_login(account, password).await
+    }
+
+    pub fn settings(&self) -> SyncSettings {
+        self.worker.settings()
+    }
+
+    pub fn slowed_tax_codes(&self) -> Vec<SlowedTaxCode> {
+        self.worker.slowed_tax_codes()
+    }
+
+    pub fn update_settings(&self, settings: SyncSettings) {
+        self.worker.update_settings(settings);
     }
 
     pub fn notify_upload(&self) {
@@ -87,4 +117,17 @@ impl TaxSyncWorkerManager {
         self.worker.notify_update();
         self.worker.notify_upload();
     }
+}
+
+/// Báo trạng thái dịch vụ cho mọi cửa sổ và cập nhật icon khay.
+fn notify_status(running: bool) {
+    let Some(app) = APP_HANDLE.get() else { return };
+    if !running {
+        // Dịch vụ đã dừng hẳn thì không còn tác vụ nào đang chạy.
+        if let Some(store) = app.try_state::<ProgressStore>() {
+            store.clear();
+        }
+    }
+    let _ = app.emit("worker-status", running);
+    tray_status::refresh(app);
 }

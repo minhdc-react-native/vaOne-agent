@@ -151,6 +151,12 @@ impl Database {
 
             CREATE INDEX IF NOT EXISTS idx_tax_accounts_app_auth
                 ON tax_accounts(enabled, app_auth_status);
+
+            -- Cấu hình chung của ứng dụng, giá trị dạng JSON.
+            CREATE TABLE IF NOT EXISTS app_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
             ",
         )
         .map_err(|e| TaxSyncError::Database(e.to_string()))?;

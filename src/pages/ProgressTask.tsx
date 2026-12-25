@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
-import { emit, listen } from "@tauri-apps/api/event";
-import { invoke } from "@tauri-apps/api/core";
+import { useMemo } from "react";
+import { emit } from "@tauri-apps/api/event";
 import AppWindow, { IWindowConfig } from "../components/AppWindow";
+import { useSyncTasks } from "../hook/useSyncTasks";
 import { ProgressTaskItem } from "../features/ProgressTaskItem";
 
 export type InvoiceTask =
@@ -26,7 +26,10 @@ export interface TaskProgress {
 
     invoice_type: number;
 
+    /** Một lô đẩy lên ứng dụng có thể gồm nhiều loại hóa đơn và nhiều ngày. */
+    invoice_types?: number[];
     invoice_date?: string | null;
+    invoice_date_to?: string | null;
     invoice_number?: number | null;
     invoice_serial?: string | null;
 
@@ -59,89 +62,7 @@ export default function ProgressTask({
 export function ProgressTaskView({
     className = "",
 }: ProgressTaskProps) {
-    const [tasks, setTasks] = useState<TaskProgress[]>([]);
-
-    useEffect(() => {
-        let mounted = true;
-        let unlisten: (() => void) | undefined;
-
-        const updateTask = (progress: TaskProgress) => {
-            if (!mounted) return;
-
-            const key = `${progress.tax_code}:${progress.task}`;
-
-            setTasks((prev) => {
-                if (progress.status !== "running") {
-                    return prev.filter(
-                        (item) => `${item.tax_code}:${item.task}` !== key
-                    );
-                }
-
-                const index = prev.findIndex(
-                    (item) => `${item.tax_code}:${item.task}` === key
-                );
-
-                if (index === -1) {
-                    return [...prev, progress];
-                }
-
-                const next = [...prev];
-                next[index] = progress;
-
-                return next;
-            });
-        };
-
-        const init = async () => {
-            try {
-                // Đăng ký listener trước để tránh bỏ lỡ event.
-                const stop = await listen<TaskProgress>(
-                    "tax-sync-progress",
-                    (event) => {
-                        updateTask(event.payload);
-                    }
-                );
-
-                if (!mounted) {
-                    stop();
-                    return;
-                }
-
-                unlisten = stop;
-
-                // Lấy lại các tác vụ đang chạy khi mở UI.
-                const current = await invoke<TaskProgress[]>(
-                    "sync_current_progress"
-                );
-
-                if (mounted) {
-                    setTasks((prev) => {
-                        // Giữ lại các event mới hơn đã nhận trong lúc invoke.
-                        const map = new Map<string, TaskProgress>();
-
-                        current.forEach((item) => {
-                            map.set(`${item.tax_code}:${item.task}`, item);
-                        });
-
-                        prev.forEach((item) => {
-                            map.set(`${item.tax_code}:${item.task}`, item);
-                        });
-
-                        return Array.from(map.values());
-                    });
-                }
-            } catch (error) {
-                console.error("[ProgressTask] Init error:", error);
-            }
-        };
-
-        init();
-
-        return () => {
-            mounted = false;
-            unlisten?.();
-        };
-    }, []);
+    const tasks = useSyncTasks();
 
     return (
         <div className={`space-y-3 m-2 ${className}`}>
@@ -153,7 +74,7 @@ export function ProgressTaskView({
 
 const NoTask = () => {
     return (
-        <div className="flex min-h-80 flex-col items-center justify-center rounded-lg border border-dashed border-gray-300 bg-gray-50/70 px-6 text-center">
+        <div className="flex min-h-60 flex-col items-center justify-center rounded-lg border border-dashed border-gray-300 bg-gray-50/70 px-6 text-center">
             <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-gray-100">
                 <svg
                     xmlns="http://www.w3.org/2000/svg"
@@ -182,11 +103,6 @@ const NoTask = () => {
                 Hiện tại không có tác vụ đồng bộ hóa đơn nào đang được thực hiện.
                 Các tiến trình mới sẽ tự động hiển thị tại đây.
             </p>
-
-            <div className="mt-4 flex items-center gap-2 text-xs text-gray-400">
-                <span className="h-1.5 w-1.5 rounded-full bg-gray-300" />
-                Hệ thống đang tạm dừng xử lý
-            </div>
         </div>
     );
 }

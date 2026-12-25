@@ -9,10 +9,12 @@ pub struct ProgressStore {
 }
 
 impl ProgressStore {
-    pub fn update(&self, progress: TaskProgress) {
+    /// Trả về `true` khi chuyển giữa "có tác vụ" và "không có tác vụ".
+    pub fn update(&self, progress: TaskProgress) -> bool {
         let key = format!("{}:{}", progress.tax_code, progress.task.label());
 
         let mut tasks = self.tasks.lock().unwrap();
+        let was_empty = tasks.is_empty();
 
         if matches!(progress.status, TaskStatus::Running) {
             tasks.insert(key, progress);
@@ -20,6 +22,11 @@ impl ProgressStore {
             // Tác vụ đã kết thúc thì không còn là tác vụ đang chạy.
             tasks.remove(&key);
         }
+        was_empty != tasks.is_empty()
+    }
+
+    pub fn clear(&self) {
+        self.tasks.lock().unwrap().clear();
     }
 
     pub fn get_running(&self) -> Vec<TaskProgress> {

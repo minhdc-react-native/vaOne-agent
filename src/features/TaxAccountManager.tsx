@@ -4,7 +4,6 @@ import {
     Building2,
     CalendarSearch,
     Check,
-    Clock,
     History,
     KeyRound,
     List,
@@ -12,7 +11,6 @@ import {
     MessageCircleMore,
     MessageCircleWarning,
     Plus,
-    RefreshCw,
     RotateCw,
     Save,
     Trash2,
@@ -33,15 +31,16 @@ import { useVirtualized } from "../hook/useVirtualized";
 import { formatDate } from "../api/services/tct.service";
 import { useLatest } from "../hook/useLatest";
 import { usePauseTaxSyncWorker } from "../hook/usePauseTaxSyncWorker";
-import { isEmpty } from "../lib/utils";
+import { formatAgo, isEmpty } from "../lib/utils";
+import StatusBadge, { type StatusType } from "../components/StatusBadge";
 import { ComboPopup } from "../components/Select/ComboPopup";
 import { BusinessInfo } from "./BusinessInfo";
 import { KEY_TAX_ACCOUNT_SCROLL_TOP } from "../pages/TaxConfig";
 import { useAppStore } from "../stores/app.store";
 import { invoke } from "@tauri-apps/api/core";
-const ROW_HEIGHT = 180;
+// Chiều cao cố định, phải khớp với style của từng dòng (cuộn ảo dựa vào số này).
+const ROW_HEIGHT = 88;
 type AuthStatus = "pending" | "authenticated" | "failed";
-type SyncStatus = "pending" | "running" | "completed" | "failed";
 
 const createEmptyAccount = (): ITaxAccount => ({
     tax_code: "",
@@ -85,13 +84,6 @@ const authLabels: Record<AuthStatus, string> = {
     failed: "Xác thực lỗi",
 };
 
-const syncLabels: Record<SyncStatus, string> = {
-    pending: "Chờ đồng bộ",
-    running: "Đang đồng bộ",
-    completed: "Hoàn thành",
-    failed: "Đồng bộ lỗi",
-};
-
 const labelClass = "mb-1.5 block text-xs font-medium text-foreground";
 
 function Field({
@@ -107,42 +99,48 @@ function Field({
         <div className="min-w-0">
             <label className={labelClass}>
                 {label}
-                {required && <span className="ml-1 text-[#e11c2a]">*</span>}
+                {required && <span className="ml-1 text-primary">*</span>}
             </label>
             {children}
         </div>
     );
 }
 
-function StatusBadge({
-    label,
-    variant = "neutral",
-}: {
-    label: string;
-    variant?: "success" | "warning" | "danger" | "neutral" | "info";
-}) {
-    const styles = {
-        success: "bg-green-50 text-green-700 ring-green-600/20",
-        warning: "bg-amber-50 text-amber-700 ring-amber-600/20",
-        danger: "bg-red-50 text-red-700 ring-red-600/20",
-        neutral: "bg-muted text-muted-foreground ring-gray-600/20",
-        info: "bg-blue-50 text-blue-700 ring-blue-600/20",
-    };
+const AUTH_TYPES: Record<AuthStatus, StatusType> = {
+    pending: "inactive",
+    authenticated: "success",
+    failed: "warning",
+};
 
-    return (
-        <span
-            className={`inline-flex items-center rounded px-1.5 py-0.5
-                text-[11px] font-medium ring-1 ring-inset ${styles[variant]}`}
-        >
-            {label}
-        </span>
-    );
+/** Ứng dụng đích cho phép chọn. "vaOnline" tạm ẩn: thêm lại vào đây khi mở lại. */
+const TARGET_APPS: TypeApp[] = ["vaOne", "vaShop"];
+
+const INVOICE_TYPE_NAMES: Record<number, string> = { 1: "Mua vào", 2: "Bán ra", 3: "Mua vào MTT", 4: "Bán ra MTT" };
+
+function invoiceTypesText(value: string) {
+    try {
+        const types: number[] = JSON.parse(value);
+        if (types.length === 4) return "Tất cả loại hóa đơn";
+        return types.map((t) => INVOICE_TYPE_NAMES[t]).filter(Boolean).join(", ") || "Chưa chọn loại hóa đơn";
+    } catch {
+        return "Chưa chọn loại hóa đơn";
+    }
 }
 
-function authVariant(status: AuthStatus) {
-    if (status === "authenticated") return "success";
-    if (status === "failed") return "danger";
-    return "warning";
+/** Công tắc trên thẻ tài khoản; khi đang lưu thì hiện biểu tượng xoay đúng vị trí công tắc. */
+function AccountToggle({ label, loading, checked, onChange }: {
+    label: string;
+    loading: boolean;
+    checked: boolean;
+    onChange: (checked: boolean) => void;
+}) {
+    if (loading) return (
+        <div className="flex items-center gap-1.5 text-xs font-medium">
+            {label}
+            <span className="grid w-[19px] place-items-center"><Loader className="animate-spin" size={12} /></span>
+        </div>
+    );
+    return <Switch className="gap-1.5" label={label} labelClass="text-xs whitespace-nowrap" checked={checked} onChange={onChange} />;
 }
 
 interface ITaxAccountManager {
@@ -242,7 +240,15 @@ export default function TaxAccountManager({ isRunning }: ITaxAccountManager) {
     };
 
     const refTaxCode = useLatest(selectedTaxCode);
+    const scrolledToParam = useRef(false);
     useEffect(() => {
+        // Chưa tải xong danh sách: giữ nguyên mã số thuế lấy từ URL.
+        if (accounts.length === 0) return;
+        if (taxCode && !scrolledToParam.current) {
+            scrolledToParam.current = true;
+            const index = filteredAccounts.findIndex(acc => acc.tax_code === taxCode);
+            if (index > 0) containerRef.current?.scrollTo({ top: (index - 1) * ROW_HEIGHT });
+        }
         const accountSelected = filteredAccounts.find(acc => acc.tax_code === refTaxCode.current) ?? filteredAccounts[0];
         handleSelect(accountSelected);
     }, [filteredAccounts])
@@ -308,7 +314,7 @@ export default function TaxAccountManager({ isRunning }: ITaxAccountManager) {
             );
         }
     }
-    const [loadingUpdate, setLoadingUpdate] = useState<{ enabled: boolean, autoSync: boolean }>({ enabled: false, autoSync: false });
+    const [loadingUpdate, setLoadingUpdate] = useState<{ taxCode: string, field: "enabled" | "autoSync" } | null>(null);
 
     const handleSaveAutoSync = async (fieldChange: 'enabled' | 'autoSync',
         taxCode: string, enabled: boolean,
@@ -329,14 +335,14 @@ export default function TaxAccountManager({ isRunning }: ITaxAccountManager) {
         };
         setLocalError("");
         try {
-            setLoadingUpdate(prev => ({ ...prev, [fieldChange]: true }));
+            setLoadingUpdate({ taxCode, field: fieldChange });
             await updateAutoSync(taxCode, enabled, autoSync);
         } catch (error) {
             setLocalError(
                 error instanceof Error ? error.message : String(error),
             );
         } finally {
-            setLoadingUpdate(prev => ({ ...prev, [fieldChange]: false }));
+            setLoadingUpdate(null);
         }
     }
 
@@ -358,13 +364,17 @@ export default function TaxAccountManager({ isRunning }: ITaxAccountManager) {
             return;
         }
 
-        if (!/^\d{10}(-\d{3})?$/.test(taxCode)) {
-            setLocalError("Mã số thuế phải có dạng 0123456789 hoặc 0123456789-001.");
+        if (!form.password_key.trim() && !isEdit) {
+            setLocalError("Vui lòng nhập khóa tham chiếu mật khẩu thuế.");
             return;
         }
 
-        if (!form.password_key.trim() && !isEdit) {
-            setLocalError("Vui lòng nhập khóa tham chiếu mật khẩu thuế.");
+        // Tài khoản cũ lưu vaOnline: phải chuyển sang ứng dụng còn được hỗ trợ.
+        if (!TARGET_APPS.includes(form.type_app)) {
+            showNotification({
+                type: "warning",
+                message: `Vui lòng chọn Ứng dụng đích: ${TARGET_APPS.join(" hoặc ")}.`,
+            });
             return;
         }
 
@@ -476,7 +486,7 @@ export default function TaxAccountManager({ isRunning }: ITaxAccountManager) {
     const navigate = useNavigate();
 
     const onHistoryInvoice = (taxCode: string) => {
-        navigate(`/history-invoice/${taxCode}`);
+        navigate(`/history-invoice/${encodeURIComponent(taxCode)}`);
     }
 
     // const setOpenOverlay = useAppStore(appStore => appStore.setOpenOverlay);
@@ -522,7 +532,6 @@ export default function TaxAccountManager({ isRunning }: ITaxAccountManager) {
         visibleData,
         offsetTop,
         offsetBottom,
-        startIndex,
     } = useVirtualized({
         data: filteredAccounts,
         rowHeight: ROW_HEIGHT,
@@ -592,33 +601,188 @@ export default function TaxAccountManager({ isRunning }: ITaxAccountManager) {
     }, [form.type_app]);
 
     return (
-        <div className="flex h-full min-h-0 flex-col bg-background text-foreground p-2 w-225" >
+        <div className="flex h-full min-h-0 flex-col bg-background text-foreground p-2 w-full" >
             <div
                 className="grid min-h-0 flex-1
-                grid-cols-2 gap-1
+                grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)] gap-2
                 overflow-hidden"
             >
-                {/* LEFT: Form */}
-                <section className="flex min-h-0 flex-col border border-gray-300 rounded-md">
+                {/* Danh sách */}
+                <section className="flex min-h-0 flex-col overflow-hidden border border-border rounded-lg bg-white">
                     <div className="flex shrink-0 items-center justify-between
-                        border-b border-gray-300 px-4 py-3 h-10">
+                        border-b border-border px-3 h-9 gap-2">
                         <div className="flex items-center gap-2 text-xs
-                                font-semibold uppercase tracking-wide
+                                font-semibold tracking-wide
+                                text-muted-foreground">
+                            <List size={14} />
+                            {accounts.length} tài khoản
+                        </div>
+
+                        <div className="w-36">
+                            <Input
+                                placeholder="Tìm mã số thuế..."
+                                autoFocus
+                                sizeInput="xs"
+                                value={search}
+                                onChange={(e) => setSearch(e.target.value)}
+                            />
+                        </div>
+                        <Switch
+                            label="Chỉ xem lỗi"
+                            labelClass="text-xs"
+                            checked={isError}
+                            onChange={(value) =>
+                                setIsError(value)
+                            }
+                        />
+                    </div>
+                    <div className="min-h-0 flex-1 overflow-y-auto bg-background/60 p-1.5" ref={containerRef}>
+                        {filteredAccounts.length === 0 ? (
+                            <div className="flex h-full min-h-48 flex-col
+                                items-center justify-center gap-3 text-center">
+                                <div className="flex size-12 items-center
+                                    justify-center rounded-full bg-muted">
+                                    <Building2
+                                        size={22}
+                                        className="text-muted-foreground"
+                                    />
+                                </div>
+                                <div>
+                                    <p className="text-sm font-medium">
+                                        {search
+                                            ? "Không tìm thấy tài khoản"
+                                            : "Chưa có tài khoản thuế"}
+                                    </p>
+                                    <p className="mt-1 text-xs text-muted-foreground">
+                                        {search
+                                            ? "Thử từ khóa tìm kiếm khác."
+                                            : "Thêm tài khoản để bắt đầu cấu hình."}
+                                    </p>
+                                </div>
+                                {!search && (
+                                    <button
+                                        type="button"
+                                        onClick={handleNew}
+                                        className="text-sm font-medium text-primary
+                                            hover:underline hover:cursor-pointer"
+                                    >
+                                        + Thêm tài khoản đầu tiên
+                                    </button>
+                                )}
+                            </div>
+                        ) : (
+                            <div>
+                                <div style={{ height: offsetTop }} />
+                                {visibleData.map((account) => {
+                                    const selected = selectedTaxCode === account.tax_code;
+                                    const updating = loadingUpdate?.taxCode === account.tax_code ? loadingUpdate.field : null;
+                                    return (
+                                        <div key={account.tax_code} style={{ height: ROW_HEIGHT }} className="pb-1.5">
+                                            <div
+                                                onClick={() => handleSelect(account)}
+                                                className={`flex h-full cursor-pointer flex-col rounded-lg border px-3 pt-2 pb-1 transition-colors
+                                                    ${selected
+                                                        ? "border-primary/50 bg-primary-soft"
+                                                        : "border-border bg-white hover:border-gray-300 hover:shadow-sm"}`}
+                                            >
+                                                <div className="flex items-center gap-2">
+                                                    <span
+                                                        className={`min-w-0 flex-1 truncate text-base font-semibold ${account.enabled ? "" : "text-muted-foreground"}`}
+                                                        title={account.note ?? undefined}
+                                                    >
+                                                        {account.note || "Chưa có tên công ty"}
+                                                    </span>
+                                                    {account.last_auth_error || account.last_app_auth_error ? (
+                                                        <Tooltip content={tooltipContentError(account.last_auth_error, account.last_app_auth_error)}>
+                                                            <StatusBadge type="warning" label="Lỗi đăng nhập" />
+                                                        </Tooltip>
+                                                    ) : (
+                                                        <StatusBadge
+                                                            type={AUTH_TYPES[account.auth_status]}
+                                                            label={authLabels[account.auth_status]}
+                                                        />
+                                                    )}
+                                                </div>
+                                                <div className="mt-0.5 truncate text-xs text-muted-foreground">
+                                                    <span className="font-medium text-foreground">{account.tax_code}</span>
+                                                    {[
+                                                        "",
+                                                        account.auto_sync && account.type_app,
+                                                        invoiceTypesText(account.invoice_type),
+                                                        account.updated_at && `Quét ${formatAgo(account.updated_at)}`,
+                                                    ].filter((text) => text === "" || Boolean(text)).join(" · ")}
+                                                </div>
+                                                <div
+                                                    className={`mt-auto flex cursor-default items-center gap-4 border-t pt-1 ${selected ? "border-primary/15" : "border-border"}`}
+                                                    onClick={(e) => e.stopPropagation()}
+                                                >
+                                                    <AccountToggle
+                                                        label="Kích hoạt"
+                                                        loading={updating === "enabled"}
+                                                        checked={account.enabled}
+                                                        onChange={(enabled) => handleSaveAutoSync("enabled", account.tax_code, enabled, account.auto_sync, account.access_code)}
+                                                    />
+                                                    <AccountToggle
+                                                        label="Tự động đồng bộ"
+                                                        loading={updating === "autoSync"}
+                                                        checked={account.auto_sync}
+                                                        onChange={(autoSync) => handleSaveAutoSync("autoSync", account.tax_code, account.enabled, autoSync, account.access_code)}
+                                                    />
+                                                    <div className="-mr-1.5 ml-auto flex shrink-0 text-muted-foreground">
+                                                        <button
+                                                            type="button"
+                                                            aria-label={`Xem hóa đơn của ${account.tax_code}`}
+                                                            title="Xem hóa đơn"
+                                                            className="grid size-6 cursor-pointer place-items-center rounded hover:bg-muted hover:text-foreground"
+                                                            onClick={() => {
+                                                                saveScrollPosition();
+                                                                onHistoryInvoice(account.tax_code);
+                                                            }}
+                                                        >
+                                                            <History size={14} />
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            aria-label={`Xóa tài khoản ${account.tax_code}`}
+                                                            title="Xóa tài khoản"
+                                                            className="grid size-6 cursor-pointer place-items-center rounded hover:bg-muted hover:text-primary"
+                                                            onClick={() => handleDelete(account.tax_code)}
+                                                        >
+                                                            <Trash2 size={14} />
+                                                        </button>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    );
+                                })}
+                                <div style={{ height: offsetBottom }} />
+                            </div>
+                        )}
+                    </div>
+                </section>
+
+                {/* Form */}
+                <section className="flex min-h-0 flex-col border border-border rounded-lg bg-white">
+                    <div className="flex shrink-0 items-center justify-between
+                        border-b border-border px-4 py-3 h-9">
+                        <div className="flex items-center gap-2 text-xs
+                                font-semibold
                                 text-muted-foreground">
                             <KeyRound size={14} />
-                            Tài khoản cơ quan thuế
+                            {isEdit ? "Thông tin tài khoản" : "Thêm tài khoản"}
                         </div>
                         <button
                             type="button"
                             onClick={handleNew}
-                            className="text-sm font-medium text-[#e11c2a]
+                            className="text-sm font-medium text-primary
                                             hover:underline hover:cursor-pointer"
                         >
                             + Thêm tài khoản
                         </button>
                     </div>
 
-                    <div className="min-h-0 flex-1 space-y-1 overflow-y-auto p-4 scrollbar-hide">
+                    <div className="min-h-0 flex-1 space-y-1 overflow-y-auto p-3 scrollbar-hide">
                         {/* Tax credentials */}
                         <div className="space-y-3">
                             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -658,7 +822,7 @@ export default function TaxAccountManager({ isRunning }: ITaxAccountManager) {
                                 <Input
                                     label={<div className="flex gap-1 items-center">
                                         <span>Mật khẩu thuế</span>
-                                        <Tooltip title="Nhập để cập nhật mật khẩu" subTitle={isEdit ? "(nếu để trắng thì hệ thống giữ nguyên mật khẩu cũ))" : undefined}> <MessageCircleMore size={12} className="text-blue-500" /></Tooltip>
+                                        <Tooltip title="Nhập để cập nhật mật khẩu" subTitle={isEdit ? "(nếu để trắng thì hệ thống giữ nguyên mật khẩu cũ))" : undefined}> <MessageCircleMore size={12} className="text-info" /></Tooltip>
                                     </div>}
                                     password
                                     // placeholder="Mật khẩu truy cập..."
@@ -696,7 +860,7 @@ export default function TaxAccountManager({ isRunning }: ITaxAccountManager) {
                             />
                         </div>
 
-                        <div className="border-t border-gray-300" />
+                        <div className="border-t border-border" />
                         <Switch
                             label="Tự động đồng bộ"
                             labelClass="text-xs"
@@ -710,23 +874,22 @@ export default function TaxAccountManager({ isRunning }: ITaxAccountManager) {
                         <div className="space-y-3">
 
                             <Field label="Ứng dụng đích" required>
-                                <div className="grid grid-cols-3 border border-gray-300 rounded">
-                                    {(["vaOnline", "vaOne", "vaShop"] as const).map((app, idx) => (
+                                <div className="flex gap-0.5 rounded-md bg-muted p-0.5">
+                                    {TARGET_APPS.map((app) => (
                                         <button
                                             key={app}
                                             type="button"
+                                            aria-pressed={form.type_app === app}
                                             onClick={() => {
                                                 if (app === "vaShop") updateField("org_unit", "VP");
                                                 updateField("type_app", app);
                                             }}
-                                            className={`flex h-7 items-center justify-center
-                                                gap-2 text-sm font-medium
-                                                transition-colors ${form.type_app === app
-                                                    ? "border-[#e11c2a] bg-[#e11c2a]/5 text-[#e11c2a]"
-                                                    : "hover:bg-muted"
-                                                } ${idx !== 2 ? ' border-r border-gray-300' : ''}`}
+                                            className={`flex h-6 flex-1 cursor-pointer items-center justify-center gap-1.5
+                                                rounded font-medium transition-colors ${form.type_app === app
+                                                    ? "bg-white text-primary shadow-sm"
+                                                    : "text-muted-foreground hover:text-foreground"}`}
                                         >
-                                            {form.type_app === app && <Check size={15} />}
+                                            {form.type_app === app && <Check size={13} />}
                                             {app}
                                         </button>
                                     ))}
@@ -757,7 +920,7 @@ export default function TaxAccountManager({ isRunning }: ITaxAccountManager) {
                                 <Input
                                     label={<div className="flex gap-1 items-center">
                                         <span>Mật khẩu ứng dụng</span>
-                                        <Tooltip title="Nhập để cập nhật mật khẩu" subTitle={isEdit ? "(nếu để trắng thì hệ thống giữ nguyên mật khẩu cũ))" : undefined}> <MessageCircleMore size={12} className="text-blue-500" /></Tooltip>
+                                        <Tooltip title="Nhập để cập nhật mật khẩu" subTitle={isEdit ? "(nếu để trắng thì hệ thống giữ nguyên mật khẩu cũ))" : undefined}> <MessageCircleMore size={12} className="text-info" /></Tooltip>
                                     </div>}
                                     password
                                     sizeInput="xs"
@@ -818,220 +981,14 @@ export default function TaxAccountManager({ isRunning }: ITaxAccountManager) {
 
                     {/* Form actions */}
                     {loading ? <div className="flex justify-center py-2"><Loading /></div> : <footer className="flex shrink-0 flex-wrap justify-end items-center gap-2
-                        border-t border-gray-300 bg-muted/20 p-3">
+                        border-t border-border bg-muted/20 p-2">
                         {/* <Button icon={<RefreshCw size={15} />} onClick={handleNew} className="rounded-full" variant="secondary">
                             Làm mới
                         </Button> */}
-                        <Button icon={isEdit ? <Save size={15} /> : <Plus size={15} />} onClick={handleSave} className="rounded-full">
-                            {isEdit ? "Lưu thay đổi" : "Ghi mới tài khoản"}
+                        <Button icon={isEdit ? <Save size={15} /> : <Plus size={15} />} onClick={handleSave} >
+                            {isEdit ? "Lưu thay đổi" : "Thêm tài khoản"}
                         </Button>
                     </footer>}
-                </section>
-
-                {/* RIGHT: List */}
-                <section className="flex min-h-0 flex-col border border-gray-300 rounded-md">
-                    <div className="flex shrink-0 items-center justify-between
-                        border-b border-gray-300 px-4 py-3 h-10">
-                        <div className="flex items-center gap-2 text-xs
-                                font-semibold tracking-wide
-                                text-muted-foreground">
-                            <List size={14} />
-                            Danh sách tài khoản
-                        </div>
-
-                        <div className="w-45">
-                            <Input
-                                placeholder="Tìm mã số thuế..."
-                                autoFocus
-                                sizeInput="xs"
-                                value={search}
-                                onChange={(e) => setSearch(e.target.value)}
-                            />
-                        </div>
-                        <Switch
-                            label="Lỗi"
-                            labelClass="text-xs"
-                            checked={isError}
-                            onChange={(value) =>
-                                setIsError(value)
-                            }
-                        />
-                    </div>
-                    <div className="min-h-0 flex-1 overflow-y-auto p-3 bg-gray-100" ref={containerRef}>
-                        {filteredAccounts.length === 0 ? (
-                            <div className="flex h-full min-h-48 flex-col
-                                items-center justify-center gap-3 text-center">
-                                <div className="flex size-12 items-center
-                                    justify-center rounded-full bg-muted">
-                                    <Building2
-                                        size={22}
-                                        className="text-muted-foreground"
-                                    />
-                                </div>
-                                <div>
-                                    <p className="text-sm font-medium">
-                                        {search
-                                            ? "Không tìm thấy tài khoản"
-                                            : "Chưa có tài khoản thuế"}
-                                    </p>
-                                    <p className="mt-1 text-xs text-muted-foreground">
-                                        {search
-                                            ? "Thử từ khóa tìm kiếm khác."
-                                            : "Thêm tài khoản để bắt đầu cấu hình."}
-                                    </p>
-                                </div>
-                                {!search && (
-                                    <button
-                                        type="button"
-                                        onClick={handleNew}
-                                        className="text-sm font-medium text-[#e11c2a]
-                                            hover:underline hover:cursor-pointer"
-                                    >
-                                        + Thêm tài khoản đầu tiên
-                                    </button>
-                                )}
-                            </div>
-                        ) : (
-                            <div className="space-y-2">
-                                <div style={{ height: offsetTop }} />
-                                {visibleData.map((account, index) => {
-                                    const selected =
-                                        selectedTaxCode === account.tax_code;
-                                    return (
-                                        <div
-                                            key={account.tax_code}
-                                            onClick={() => handleSelect(account)}
-                                            className={`w-full rounded border border-gray-300 p-3 text-left
-                                                transition-colors ${selected
-                                                    ? "border-[#e11c2a] bg-[#e11c2a]/[0.035]"
-                                                    : "hover:border-border hover:bg-muted/40 bg-white"
-                                                }`}
-                                        // style={{ height: ROW_HEIGHT }}
-                                        >
-                                            <div className="flex items-start gap-3">
-                                                <div className={`flex flex-col size-10 shrink-0
-                                                    items-center justify-center rounded
-                                                    ${selected
-                                                        ? "bg-[#e11c2a]/10 text-[#e11c2a]"
-                                                        : "bg-muted text-muted-foreground"
-                                                    }`}>
-                                                    <span className="text-xs">{startIndex + index + 1}</span>
-                                                    <Building2 size={18} />
-                                                </div>
-                                                <div className="min-w-0 flex-1">
-                                                    <div className="flex items-start
-                                                        justify-between gap-2">
-                                                        <div className="min-w-0 flex-1">
-                                                            <div className="flex gap-1 items-center">
-                                                                <p className="truncate
-                                                                text-sm font-semibold">
-                                                                    {account.tax_code}
-                                                                </p>
-                                                                {loadingUpdate.enabled ? <Loader className="animate-spin" size={15} /> : <Switch
-                                                                    labelClass="text-xs"
-                                                                    checked={account.enabled}
-                                                                    onChange={(enabled) => handleSaveAutoSync("enabled", account.tax_code, enabled, account.auto_sync, account.access_code)}
-                                                                />}
-                                                                {(account.last_auth_error || account.last_app_auth_error) && <Tooltip
-                                                                    content={tooltipContentError(account.last_auth_error, account.last_app_auth_error)}
-                                                                >
-                                                                    <div className="flex gap-1 justify-center text-[11px] text-orange-500 items-center">
-                                                                        <span>Thông tin lỗi</span>
-                                                                        <MessageCircleWarning size={18} />
-                                                                    </div>
-                                                                </Tooltip>}
-                                                            </div>
-                                                            <p className="mt-1 truncate
-                                                                text-xs text-muted-foreground">
-                                                                {account.invoice_type}
-                                                            </p>
-                                                        </div>
-                                                        <Tooltip title="Xóa mã số thuế"
-                                                            className="px-1 pb-1 bg-amber-50 rounded-full hover:cursor-pointer border border-gray-300"
-                                                            onClick={(e) => {
-                                                                e.stopPropagation();
-                                                                handleDelete(account.tax_code);
-                                                            }}
-                                                        >
-                                                            <Trash2
-                                                                size={14}
-                                                                className="mt-1 shrink-0 text-red-600
-                                                                text-muted-foreground"
-                                                            />
-                                                        </Tooltip>
-                                                        <Tooltip title="Xem lịch sử truyền nhận dữ liệu"
-                                                            className="px-1 pb-1 bg-amber-50 rounded-full hover:cursor-pointer border border-gray-300"
-                                                            onClick={(e) => {
-                                                                e.stopPropagation();
-                                                                saveScrollPosition();
-                                                                onHistoryInvoice(account.tax_code);
-                                                            }}
-                                                        >
-                                                            <History
-                                                                size={14}
-                                                                className="mt-1 shrink-0 text-purple-600
-                                                                text-muted-foreground"
-                                                            />
-                                                        </Tooltip>
-                                                    </div>
-                                                    <span className="text-xs line-clamp-2 wrap-break-word">
-                                                        {account.note}
-                                                    </span>
-                                                    <div className="mt-3 flex flex-wrap
-                                                        items-center gap-1.5">
-                                                        <StatusBadge
-                                                            label={authLabels[account.auth_status]}
-                                                            variant={authVariant(account.auth_status)}
-                                                        />
-                                                        {account.auto_sync && <StatusBadge
-                                                            label={account.type_app}
-                                                            variant="neutral"
-                                                        />}
-                                                        <StatusBadge
-                                                            label={
-                                                                account.enabled
-                                                                    ? "Đang kích hoạt"
-                                                                    : "Đã tắt"
-                                                            }
-                                                            variant={
-                                                                account.enabled
-                                                                    ? "success"
-                                                                    : "neutral"
-                                                            }
-                                                        />
-                                                    </div>
-
-                                                    <div className="mt-3 flex flex-wrap
-                                                        items-center justify-between gap-2
-                                                        border-t border-gray-300 pt-2.5">
-                                                        <div className="flex items-center
-                                                            gap-1.5 text-xs
-                                                            text-muted-foreground">
-                                                            <RefreshCw size={12} />
-                                                            {syncLabels[account.last_sync_status]}
-                                                        </div>
-                                                        {loadingUpdate.autoSync ? <Loader className="animate-spin" size={15} /> : <Switch
-                                                            label="Tự động"
-                                                            labelClass="text-xs"
-                                                            checked={account.auto_sync}
-                                                            onChange={(autoSync) => handleSaveAutoSync("autoSync", account.tax_code, account.enabled, autoSync, account.access_code)}
-                                                        />}
-                                                    </div>
-                                                    <div className="mt-2 flex items-center
-                                                        gap-1.5 text-[11px]
-                                                        text-muted-foreground">
-                                                        <Clock size={12} />
-                                                        Ngày bắt đầu: {formatDate(account.start_date)}
-                                                    </div>
-                                                </div>
-                                            </div>
-                                        </div>
-                                    );
-                                })}
-                                <div style={{ height: offsetBottom }} />
-                            </div>
-                        )}
-                    </div>
                 </section>
             </div>
         </div>

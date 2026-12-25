@@ -8,6 +8,7 @@ pub mod global_request_queue;
 pub mod invoice;
 pub mod models;
 pub mod secret_store;
+pub mod settings;
 pub mod sync;
 pub mod worker;
 pub use auth::TaxAuthService;

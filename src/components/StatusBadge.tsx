@@ -115,7 +115,7 @@ export default function StatusBadge({
     return (
         <span
             className={clsx(
-                "inline-flex items-center gap-1 rounded-full border px-2 text-xs font-medium",
+                "inline-flex items-center gap-1 rounded-full border px-1.5 text-xs whitespace-nowrap font-medium",
                 style.bg,
                 style.border,
                 style.text,
@@ -125,7 +125,7 @@ export default function StatusBadge({
             {variant === "dot" && (
                 <span
                     className={clsx(
-                        "h-2 w-2 rounded-full",
+                        "h-1.5 w-1.5 rounded-full",
                         style.dot
                     )}
                 />

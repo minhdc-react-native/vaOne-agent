@@ -1,9 +1,10 @@
 use crate::auth::VaOnlineOrgUnit;
-use crate::db::invoice_database::InvoiceDatabase;
-use crate::global_request_queue::GlobalRequestQueue;
+use crate::db::invoice_database::{invoice_date_vietnam, InvoiceDatabase};
+use crate::global_request_queue::{GlobalRequestQueue, SlowedTaxCode};
 use crate::models::{InvoiceTask, InvoiceUpload, TaskProgress, TaskStatus};
+use crate::settings::{wait_setting, SyncSettings};
 use crate::{
-    auth::{get_current_year, ApplicationLoginResponse, TaxAuthService, TypeApp},
+    auth::{get_current_year, ApplicationLoginResponse, LoginResponse, TaxAuthService, TypeApp},
     database::Database,
     error::TaxSyncError,
     models::{SyncRequest, TaxAccount},
@@ -11,6 +12,7 @@ use crate::{
     SecretStore,
 };
 use anyhow::{anyhow, Result};
+use async_trait::async_trait;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, Utc};
 use serde_json::{json, Value};
@@ -19,18 +21,16 @@ use std::{
     collections::HashSet,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        Arc, Mutex,
     },
     time::Duration,
 };
-use tokio::sync::Notify;
-use tokio::time::sleep;
+use tokio::sync::{watch, Notify};
 use tokio_util::sync::CancellationToken;
 
-const DEFAULT_POLL_INTERVAL_SECS: u64 = 60;
-const DEFAULT_DELAY_MS: u64 = 2 * 1000;
 const TOKEN_LIFETIME_HOURS: i64 = 24;
-const BATCH_SIZE: u32 = 100;
+/// Số hóa đơn thiếu chi tiết xử lý mỗi lượt cho từng loại hóa đơn.
+const DETAIL_BATCH_SIZE: u32 = 100;
 
 fn parse_invoice_types(raw: &str) -> Result<Vec<u8>> {
     let types: Vec<u8> = serde_json::from_str(raw)?;
@@ -70,25 +70,115 @@ pub trait CaptchaSolver: Send + Sync {
     fn solve(&self, svg: &str) -> std::result::Result<String, String>;
 }
 
+/// Đường lưu hóa đơn qua trang web vaShop đang mở trên máy này.
+#[async_trait]
+pub trait WebUploader: Send + Sync {
+    /// Giữ quyền đẩy hóa đơn của một MST. Trả false khi người dùng đang tự
+    /// đồng bộ MST đó trên web, để hai bên không gửi trùng hóa đơn.
+    fn try_begin(&self, tax_code: &str) -> bool;
+    fn finish(&self, tax_code: &str);
+    /// Có trang web đúng MST, đúng cửa hàng đang mở hay không.
+    fn is_ready(&self, account: &TaxAccount) -> bool;
+    /// Gửi một lô sang web và chờ web báo đã lưu xong.
+    async fn save(&self, account: &TaxAccount, payload: &Value) -> Result<()>;
+}
+
+/// Trả lại quyền đẩy hóa đơn khi xong, kể cả khi thoát giữa chừng.
+struct UploadLease<'a> {
+    web: &'a dyn WebUploader,
+    tax_code: &'a str,
+}
+
+impl Drop for UploadLease<'_> {
+    fn drop(&mut self) {
+        self.web.finish(self.tax_code);
+    }
+}
+
+/// Nơi nhận hóa đơn của một lượt đẩy.
+enum UploadTarget<'a> {
+    App {
+        token: ApplicationLoginResponse,
+        type_app: TypeApp,
+    },
+    Web {
+        web: &'a dyn WebUploader,
+        account: &'a TaxAccount,
+    },
+}
+
+/// Dữ liệu gửi cho API nhập hóa đơn: bổ sung outOrIn và XML vào từng hóa đơn.
+/// Dùng chung cho mọi đường đồng bộ để dữ liệu lưu ở ứng dụng luôn như nhau.
+pub fn upload_payload(batch: &[InvoiceUpload]) -> Value {
+    let datas: Vec<Value> = batch
+        .iter()
+        .map(|item| {
+            let mut invoice = item.invoice.clone();
+
+            if let Value::Object(ref mut map) = invoice {
+                map.insert("outOrIn".to_string(), Value::from(item.invoice_type));
+                map.insert(
+                    "xml".to_string(),
+                    match &item.xml_data {
+                        Some(xml) => Value::String(STANDARD.encode(xml.as_bytes())),
+                        None => Value::Null,
+                    },
+                );
+            }
+
+            invoice
+        })
+        .collect();
+
+    json!({ "data": datas })
+}
+
 #[derive(Clone)]
 pub struct TaxSyncWorkerConfig {
     /// Các loại hóa đơn cần đồng bộ: 1, 2, 3, 4.
     pub invoice_types: Vec<u8>,
 
-    /// Khoảng nghỉ giữa các request tới cơ quan thuế.
-    pub delay_ms: u64,
-
-    /// Khoảng nghỉ giữa các lượt quét worker.
-    pub poll_interval_secs: u64,
+    /// Tốc độ đồng bộ ban đầu; đổi khi đang chạy bằng `update_settings`.
+    pub settings: SyncSettings,
 }
 
 impl TaxSyncWorkerConfig {
-    pub fn new() -> Self {
+    pub fn new(settings: SyncSettings) -> Self {
         Self {
             invoice_types: vec![1, 2, 3, 4],
-            delay_ms: DEFAULT_DELAY_MS,
-            poll_interval_secs: DEFAULT_POLL_INTERVAL_SECS,
+            settings,
         }
+    }
+}
+
+/// MST bị giảm tốc chạy ở luồng riêng để không bắt MST khác phải chờ,
+/// vì mỗi luồng xử lý các tài khoản lần lượt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lane {
+    Normal,
+    Slowed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Job {
+    List,
+    Detail,
+}
+
+type BusyJobs = Mutex<HashSet<(Job, String)>>;
+
+/// Giữ quyền xử lý một MST; tự trả lại khi xong.
+struct JobClaim<'a> {
+    busy: &'a BusyJobs,
+    key: (Job, String),
+}
+
+impl Drop for JobClaim<'_> {
+    fn drop(&mut self) {
+        self.busy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.key);
     }
 }
 
@@ -98,10 +188,12 @@ pub struct TaxSyncWorker {
     auth: TaxAuthService,
     captcha_solver: Arc<dyn CaptchaSolver>,
     observer: Arc<dyn SyncObserver>,
-    config: TaxSyncWorkerConfig,
+    settings: watch::Sender<SyncSettings>,
     upload_notify: Arc<Notify>,
     update_notify: Arc<Notify>,
     request_queue: Arc<GlobalRequestQueue>,
+    busy_jobs: BusyJobs,
+    web_uploader: Option<Arc<dyn WebUploader>>,
 }
 
 impl TaxSyncWorker {
@@ -121,6 +213,7 @@ impl TaxSyncWorker {
         }
 
         let auth = TaxAuthService::new()?;
+        let (settings, settings_receiver) = watch::channel(config.settings.clamped());
 
         Ok(Self {
             db,
@@ -128,11 +221,63 @@ impl TaxSyncWorker {
             auth,
             captcha_solver,
             observer,
-            config,
+            settings,
             upload_notify: Arc::new(Notify::new()),
             update_notify: Arc::new(Notify::new()),
-            request_queue: GlobalRequestQueue::new(Duration::from_millis(DEFAULT_DELAY_MS)),
+            request_queue: GlobalRequestQueue::new(settings_receiver),
+            busy_jobs: Default::default(),
+            web_uploader: None,
         })
+    }
+
+    /// Ưu tiên lưu hóa đơn qua trang web vaShop khi trang đang mở.
+    pub fn with_web_uploader(mut self, web_uploader: Arc<dyn WebUploader>) -> Self {
+        self.web_uploader = Some(web_uploader);
+        self
+    }
+
+    pub fn settings(&self) -> SyncSettings {
+        self.settings.borrow().clone()
+    }
+
+    /// Các MST đang bị gọi chậm lại do vừa bị cơ quan thuế chặn.
+    pub fn slowed_tax_codes(&self) -> Vec<SlowedTaxCode> {
+        self.request_queue.slowed_tax_codes()
+    }
+
+    fn in_lane(&self, lane: Lane, tax_code: &str) -> bool {
+        self.request_queue.is_slowed(tax_code) == (lane == Lane::Slowed)
+    }
+
+    /// Nhận xử lý một MST. Trả None nếu MST thuộc luồng khác, đang bị tạm
+    /// dừng, hoặc luồng kia chưa làm xong (MST vừa đổi luồng).
+    async fn claim(&self, lane: Lane, job: Job, tax_code: &str) -> Option<JobClaim<'_>> {
+        if !self.in_lane(lane, tax_code)
+            || self
+                .request_queue
+                .tax_code_cooldown_remaining(tax_code)
+                .await
+                .is_some()
+        {
+            return None;
+        }
+
+        let key = (job, tax_code.to_string());
+        let inserted = self
+            .busy_jobs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key.clone());
+
+        inserted.then(|| JobClaim {
+            busy: &self.busy_jobs,
+            key,
+        })
+    }
+
+    /// Áp dụng cấu hình mới ngay, không cần khởi động lại worker.
+    pub fn update_settings(&self, settings: SyncSettings) {
+        self.settings.send_replace(settings.clamped());
     }
 
     pub fn notify_upload(&self) {
@@ -145,20 +290,22 @@ impl TaxSyncWorker {
 
     pub async fn run_workers(&self, cancel: CancellationToken) {
         tokio::join!(
-            self.run(cancel.clone()),
+            self.run(Lane::Normal, cancel.clone()),
+            self.run(Lane::Slowed, cancel.clone()),
             self.run_upload(cancel.clone()),
-            self.run_update(cancel.clone()),
+            self.run_update(Lane::Normal, cancel.clone()),
+            self.run_update(Lane::Slowed, cancel.clone()),
         );
     }
 
-    async fn run(&self, cancel: CancellationToken) {
+    async fn run(&self, lane: Lane, cancel: CancellationToken) {
         loop {
             if cancel.is_cancelled() {
                 break;
             }
-            println!("[tax-sync] RUN_ONCE");
+            println!("[tax-sync] RUN_ONCE {lane:?}");
 
-            if let Err(error) = self.run_once(cancel.clone()).await {
+            if let Err(error) = self.run_once(lane, cancel.clone()).await {
                 eprintln!("[tax-sync] Worker iteration failed: {error:#}");
             }
 
@@ -170,9 +317,7 @@ impl TaxSyncWorker {
 
             tokio::select! {
                 _ = cancel.cancelled() => break,
-                _ = sleep(Duration::from_secs(
-                    self.config.poll_interval_secs.max(60)
-                )) => {}
+                _ = wait_setting(&self.settings, |s| Duration::from_secs(s.tax_poll_secs)) => {}
             }
         }
     }
@@ -189,7 +334,7 @@ impl TaxSyncWorker {
                     tokio::select! {
                         _ = cancel.cancelled() => break,
                         _ = self.upload_notify.notified() => {},
-                        _ = sleep(Duration::from_secs(5)) => {},
+                        _ = wait_setting(&self.settings, |s| Duration::from_secs(s.upload_retry_secs)) => {},
                     }
                 }
                 Ok(false) => {
@@ -203,19 +348,19 @@ impl TaxSyncWorker {
                 Err(error) => {
                     eprintln!("[tax-sync] Upload iteration failed: {error:#}");
 
-                    // Lỗi tổng thể: thử lại sau 30 giây,
+                    // Lỗi tổng thể: thử lại sau upload_retry_secs,
                     // hoặc chạy ngay khi có thông báo mới.
                     tokio::select! {
                         _ = cancel.cancelled() => break,
                         _ = self.upload_notify.notified() => {},
-                        _ = sleep(Duration::from_secs(5)) => {},
+                        _ = wait_setting(&self.settings, |s| Duration::from_secs(s.upload_retry_secs)) => {},
                     }
                 }
             }
         }
     }
 
-    async fn run_update(&self, cancel: CancellationToken) {
+    async fn run_update(&self, lane: Lane, cancel: CancellationToken) {
         loop {
             if cancel.is_cancelled() {
                 break;
@@ -223,33 +368,27 @@ impl TaxSyncWorker {
 
             // Kiểm tra database ngay khi khởi động,
             // sau đó chờ thông báo hoặc đến lịch retry.
-            match self.update_once(cancel.clone()).await {
-                Ok(true) => {
-                    // Vẫn còn dữ liệu chưa xử lý thành công.
-                    tokio::select! {
-                        _ = cancel.cancelled() => break,
-                        _ = sleep(Duration::from_secs(5)) => {},
-                        _ = self.update_notify.notified() => {},
-                    }
-                }
-                Ok(false) => {
-                    // Không còn công việc: chỉ chờ thông báo.
-                    tokio::select! {
-                        _ = cancel.cancelled() => break,
-                        _ = self.update_notify.notified() => {},
-                    }
-                }
+            let retry = match self.update_once(lane, cancel.clone()).await {
+                Ok(has_pending) => has_pending,
                 Err(error) => {
                     eprintln!("[tax-sync] Update iteration failed: {error:#}");
-
-                    // Lỗi truy vấn hoặc lỗi xử lý tổng thể:
-                    // thử lại sau 30 giây.
-                    tokio::select! {
-                        _ = cancel.cancelled() => break,
-                        _ = sleep(Duration::from_secs(5)) => {},
-                        _ = self.update_notify.notified() => {},
-                    }
+                    true
                 }
+            };
+
+            match lane {
+                Lane::Normal => tokio::select! {
+                    _ = cancel.cancelled() => break,
+                    _ = self.update_notify.notified() => {},
+                    // Không còn công việc thì chỉ chờ thông báo.
+                    _ = wait_setting(&self.settings, |s| Duration::from_secs(s.tax_retry_secs)), if retry => {},
+                },
+                // Không dùng thông báo vì notify_one chỉ đánh thức một luồng;
+                // khi không có MST nào bị giảm tốc, mỗi lượt gần như miễn phí.
+                Lane::Slowed => tokio::select! {
+                    _ = cancel.cancelled() => break,
+                    _ = wait_setting(&self.settings, |s| Duration::from_secs(s.tax_retry_secs)) => {},
+                },
             }
         }
     }
@@ -259,130 +398,115 @@ impl TaxSyncWorker {
             return Ok(false);
         }
 
-        let accounts = self.db.get_enabled_tax_accounts(false, true)?;
+        // Lấy cả tài khoản đang bị khóa đăng nhập ứng dụng: lưu qua web không
+        // cần tài khoản ứng dụng khai báo ở đây.
+        let accounts = self.db.get_enabled_tax_accounts(false, false)?;
         let mut has_pending = false;
 
-        for account in accounts {
+        for account in accounts.iter().filter(|account| account.auto_sync) {
             if cancel.is_cancelled() {
                 return Ok(false);
-            }
-
-            if !account.auto_sync {
-                continue;
             }
 
             // Lỗi của một tài khoản không được dừng các tài khoản còn lại.
-            let invoice_db =
-                match InvoiceDatabase::open_existing(&self.invoice_db_dir, &account.tax_code) {
-                    Ok(db) => db,
-                    Err(err) => {
-                        eprintln!(
-                            "[tax-sync] Open invoice database failed for {}: {err}",
-                            account.tax_code
-                        );
-                        continue;
-                    }
-                };
-
-            let invoices =
-                match invoice_db.get_invoices_pending_upload(&account.tax_code, BATCH_SIZE) {
-                    Ok(invoices) => invoices,
-                    Err(err) => {
-                        eprintln!(
-                            "[tax-sync] Get pending uploads failed for {}: {err:#}",
-                            account.tax_code
-                        );
-                        continue;
-                    }
-                };
-
-            if invoices.is_empty() {
-                continue;
-            }
-
-            match self.ensure_valid_app_token(&account).await {
-                Ok(Some(token)) => {
-                    if cancel.is_cancelled() {
-                        return Ok(false);
-                    }
-
-                    let type_app = match TypeApp::try_from(account.type_app.as_str()) {
-                        Ok(type_app) => type_app,
-                        Err(err) => {
-                            eprintln!(
-                                "[tax-sync] Invalid type_app for {}: {err:#}",
-                                account.tax_code
-                            );
-                            continue;
-                        }
-                    };
-
-                    if let Err(err) = self
-                        .invoices_pending_upload(
-                            &invoice_db,
-                            &account.tax_code,
-                            1,
-                            &invoices,
-                            &token,
-                            &type_app,
-                            cancel.clone(),
-                        )
-                        .await
-                    {
-                        eprintln!(
-                            "[tax-sync] Upload invoices failed for {}: {err:#}",
-                            account.tax_code
-                        );
-                    }
-
-                    eprintln!(
-                        "[tax-sync] App token ready: tax_code={}, app={}",
-                        account.tax_code, account.type_app
-                    );
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    if cancel.is_cancelled() {
-                        return Ok(false);
-                    }
-
-                    eprintln!(
-                        "[tax-sync] App authentication failed: tax_code={}, error={:#}",
-                        account.tax_code, error
-                    );
-                }
-            }
-
-            if cancel.is_cancelled() {
-                return Ok(false);
-            }
-
-            match invoice_db.has_pending_uploads(&account.tax_code) {
-                Ok(true) => has_pending = true,
-                Ok(false) => {}
-                Err(err) => {
-                    eprintln!(
-                        "[tax-sync] Check pending uploads failed for {}: {err:#}",
-                        account.tax_code
-                    );
-                }
+            match self.upload_account(&account.tax_code, &cancel).await {
+                Ok(pending) => has_pending |= pending,
+                Err(err) => eprintln!(
+                    "[tax-sync] Upload account failed for {}: {err:#}",
+                    account.tax_code
+                ),
             }
         }
 
-        Ok(has_pending)
+        Ok(has_pending && !cancel.is_cancelled())
     }
 
-    /// Một lượt quét toàn bộ tài khoản thuế đang bật.
-    pub async fn run_once(&self, cancel: CancellationToken) -> Result<()> {
-        let accounts_error = self.db.get_enabled_tax_accounts(true, false)?;
-        let accounts = self.db.get_enabled_tax_accounts(false, false)?;
+    /// Đẩy một lượt hóa đơn của một MST. Trả true khi còn hóa đơn phải đẩy tiếp.
+    async fn upload_account(&self, tax_code: &str, cancel: &CancellationToken) -> Result<bool> {
+        let web = self.web_uploader.as_deref();
+        let _lease = match web {
+            Some(web) if !web.try_begin(tax_code) => return Ok(true),
+            Some(web) => Some(UploadLease { web, tax_code }),
+            None => None,
+        };
 
-        self.observer.on_notification(&accounts_error);
+        // Đọc lại sau khi giữ quyền: người dùng có thể vừa tắt tự động đồng bộ
+        // trong lúc các MST trước đang được đẩy.
+        let account = self.db.get_tax_account(tax_code)?;
+        if !account.enabled || !account.auto_sync {
+            return Ok(false);
+        }
+
+        let web = web.filter(|web| web.is_ready(&account));
+        if web.is_none() && account.app_auth_blocked {
+            return Ok(false);
+        }
+
+        let invoice_db = InvoiceDatabase::open_existing(&self.invoice_db_dir, tax_code)?;
+        let fetch_size = self.settings.borrow().upload_fetch_size();
+        let invoices = invoice_db.get_invoices_pending_upload(tax_code, fetch_size)?;
+        if invoices.is_empty() {
+            return Ok(false);
+        }
+
+        let target = match web {
+            Some(web) => Some(UploadTarget::Web {
+                web,
+                account: &account,
+            }),
+            None => {
+                let type_app = TypeApp::try_from(account.type_app.as_str())?;
+                match self.ensure_valid_app_token(&account).await {
+                    Ok(token) => token.map(|token| UploadTarget::App { token, type_app }),
+                    Err(error) => {
+                        eprintln!(
+                            "[tax-sync] App authentication failed: tax_code={tax_code}, error={error:#}"
+                        );
+                        None
+                    }
+                }
+            }
+        };
+
+        if cancel.is_cancelled() {
+            return Ok(false);
+        }
+
+        if let Some(target) = target {
+            self.invoices_pending_upload(
+                &invoice_db,
+                tax_code,
+                1,
+                &invoices,
+                &target,
+                cancel.clone(),
+            )
+            .await?;
+        }
+
+        Ok(invoice_db.has_pending_uploads(tax_code)?)
+    }
+
+    async fn run_once(&self, lane: Lane, cancel: CancellationToken) -> Result<()> {
+        if lane == Lane::Slowed && self.request_queue.slowed_tax_codes().is_empty() {
+            return Ok(());
+        }
+
+        if lane == Lane::Normal {
+            let accounts_error = self.db.get_enabled_tax_accounts(true, false)?;
+            self.observer.on_notification(&accounts_error);
+        }
+
+        let accounts = self.db.get_enabled_tax_accounts(false, false)?;
 
         for account in accounts {
             if cancel.is_cancelled() {
                 break;
             }
+
+            let Some(_claim) = self.claim(lane, Job::List, &account.tax_code).await else {
+                continue;
+            };
 
             // Cập nhật trạng thái/thời gian đồng bộ trong database chính.
             if let Err(err) = self.db.update_sync_time(&account.tax_code) {
@@ -438,8 +562,12 @@ impl TaxSyncWorker {
         Ok(())
     }
 
-    pub async fn update_once(&self, cancel: CancellationToken) -> Result<bool> {
+    async fn update_once(&self, lane: Lane, cancel: CancellationToken) -> Result<bool> {
         if cancel.is_cancelled() {
+            return Ok(false);
+        }
+
+        if lane == Lane::Slowed && self.request_queue.slowed_tax_codes().is_empty() {
             return Ok(false);
         }
 
@@ -449,6 +577,12 @@ impl TaxSyncWorker {
         for account in accounts {
             if cancel.is_cancelled() {
                 return Ok(false);
+            }
+
+            // Luồng thường vẫn phải theo dõi hóa đơn chờ của MST bị giảm tốc,
+            // để nhận lại ngay khi MST đó hết bị giảm tốc.
+            if lane == Lane::Slowed && !self.in_lane(lane, &account.tax_code) {
+                continue;
             }
 
             // Lỗi của một tài khoản không được dừng các tài khoản còn lại.
@@ -464,6 +598,24 @@ impl TaxSyncWorker {
                     }
                 };
 
+            // Không còn hóa đơn thiếu chi tiết thì không cần đăng nhập.
+            match invoice_db.has_pending_updates(&account.tax_code) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(err) => {
+                    eprintln!(
+                        "[tax-sync] Check pending updates failed for {}: {err:#}",
+                        account.tax_code
+                    );
+                    continue;
+                }
+            }
+
+            let Some(_claim) = self.claim(lane, Job::Detail, &account.tax_code).await else {
+                has_pending = true;
+                continue;
+            };
+
             // Mọi thao tác hóa đơn của tài khoản này dùng invoice_db.
             if let Err(error) = self
                 .process_account_update(&account, &invoice_db, cancel.clone())
@@ -476,6 +628,7 @@ impl TaxSyncWorker {
                         "[tax-sync] Account {} bị HTTP 429, bỏ qua và chuyển sang tài khoản tiếp theo",
                         account.tax_code
                     );
+                    has_pending = true;
                     continue;
                 }
             }
@@ -520,7 +673,7 @@ impl TaxSyncWorker {
             return Ok(());
         }
 
-        let token = self.ensure_valid_token(account).await?;
+        let token = self.ensure_valid_token(account, &cancel).await?;
 
         // Nếu đăng nhập xong mới nhận yêu cầu dừng, không xử lý tiếp.
         if cancel.is_cancelled() {
@@ -547,7 +700,7 @@ impl TaxSyncWorker {
                     &account.tax_code,
                     *invoice_type,
                     &token,
-                    BATCH_SIZE, // Số hóa đơn mỗi batch,
+                    DETAIL_BATCH_SIZE, // Số hóa đơn mỗi batch,
                     self.observer.as_ref(),
                 )
                 .await?;
@@ -582,9 +735,9 @@ impl TaxSyncWorker {
             return Ok(());
         }
 
-        // Đăng nhập có thể mất thời gian.
-        // Nếu dừng trong lúc đăng nhập, chờ đăng nhập xong rồi thoát.
-        let token = self.ensure_valid_token(account).await?;
+        // Đăng nhập đi qua hàng đợi chung nên có thể phải chờ;
+        // yêu cầu dừng sẽ hủy ngay lượt đăng nhập đang dở.
+        let token = self.ensure_valid_token(account, &cancel).await?;
 
         if cancel.is_cancelled() {
             return Ok(());
@@ -690,7 +843,45 @@ impl TaxSyncWorker {
         Ok(())
     }
 
-    async fn ensure_valid_token(&self, account: &TaxAccount) -> Result<String> {
+    /// Đăng nhập cơ quan thuế qua hàng đợi chung, tự giải captcha.
+    async fn login_tax(
+        &self,
+        account: &TaxAccount,
+        password: &str,
+        cancel: &CancellationToken,
+    ) -> std::result::Result<LoginResponse, TaxSyncError> {
+        self.auth
+            .login(
+                account,
+                password,
+                &self.request_queue,
+                cancel,
+                |captcha_content| {
+                    let solver = Arc::clone(&self.captcha_solver);
+                    let svg = captcha_content.to_string();
+
+                    async move { solver.solve(&svg).map_err(TaxSyncError::Authentication) }
+                },
+            )
+            .await
+    }
+
+    /// Kiểm tra đăng nhập theo yêu cầu của người dùng trên giao diện.
+    /// MST đang bị tạm dừng thì báo lỗi ngay thay vì để người dùng chờ.
+    pub async fn check_tax_login(
+        &self,
+        account: &TaxAccount,
+        password: &str,
+    ) -> std::result::Result<LoginResponse, TaxSyncError> {
+        self.login_tax(account, password, &CancellationToken::new())
+            .await
+    }
+
+    async fn ensure_valid_token(
+        &self,
+        account: &TaxAccount,
+        cancel: &CancellationToken,
+    ) -> Result<String> {
         if let (Some(token), Some(expires_at)) = (
             account.token.as_deref(),
             account.token_expires_at.as_deref(),
@@ -707,18 +898,19 @@ impl TaxSyncWorker {
             )
         })?;
 
-        let solver = Arc::clone(&self.captcha_solver);
-
         let login = self
-            .auth
-            .login(account, &password, move |captcha_content| {
-                let solver = Arc::clone(&solver);
-                let svg = captcha_content.to_string();
-
-                async move { solver.solve(&svg).map_err(TaxSyncError::Authentication) }
-            })
+            .login_tax(account, &password, cancel)
             .await
             .map_err(|error| {
+                // Bị chặn tạm thời hoặc bị dừng không phải là sai tài khoản:
+                // không tính vào số lần lỗi dẫn đến khóa tài khoản.
+                if matches!(
+                    error,
+                    TaxSyncError::RateLimited { .. } | TaxSyncError::Cancelled
+                ) {
+                    return error.into();
+                }
+
                 let message = format!(
                     "Đăng nhập cơ quan thuế thất bại cho {}: {error}",
                     account.tax_code
@@ -912,7 +1104,7 @@ impl TaxSyncWorker {
             from_date: date.to_string(),
             to_date: date.to_string(),
             token: token.to_string(),
-            delay_ms: self.config.delay_ms,
+            delay_ms: self.settings.borrow().tax_delay_ms,
         };
         if cancel.is_cancelled() {
             return Ok(());
@@ -951,11 +1143,10 @@ impl TaxSyncWorker {
         tax_code: &str,
         invoice_type: u8,
         invoices: &Vec<InvoiceUpload>,
-        token: &ApplicationLoginResponse,
-        type_app: &TypeApp,
+        target: &UploadTarget<'_>,
         cancel: CancellationToken,
     ) -> Result<Value> {
-        const BATCH_SIZE: usize = 20;
+        let batch_size = self.settings.borrow().upload_batch_size.max(1) as usize;
 
         let total = invoices.len();
 
@@ -968,6 +1159,7 @@ impl TaxSyncWorker {
                 self.observer.as_ref(),
                 tax_code,
                 invoice_type,
+                &[],
                 TaskStatus::Completed,
                 0,
                 0,
@@ -985,13 +1177,14 @@ impl TaxSyncWorker {
         let mut uploaded = 0usize;
         let mut failed = 0usize;
 
-        let total_batches = total.div_ceil(BATCH_SIZE);
+        let total_batches = total.div_ceil(batch_size);
 
         // Thông báo bắt đầu upload.
         report_upload_progress(
             self.observer.as_ref(),
             tax_code,
             invoice_type,
+            invoices,
             TaskStatus::Running,
             0,
             total,
@@ -1000,7 +1193,7 @@ impl TaxSyncWorker {
             None,
         );
 
-        for (batch_index, batch) in invoices.chunks(BATCH_SIZE).enumerate() {
+        for (batch_index, batch) in invoices.chunks(batch_size).enumerate() {
             // Không bắt đầu batch mới khi đã nhận yêu cầu dừng.
             if cancel.is_cancelled() {
                 break;
@@ -1012,6 +1205,7 @@ impl TaxSyncWorker {
                 self.observer.as_ref(),
                 tax_code,
                 invoice_type,
+                batch,
                 TaskStatus::Running,
                 processed,
                 total,
@@ -1025,39 +1219,21 @@ impl TaxSyncWorker {
                 None,
             );
 
-            // Bổ sung outOrIn và XML vào từng hóa đơn.
-            let datas: Vec<Value> = batch
-                .iter()
-                .map(|item| {
-                    let mut invoice = item.invoice.clone();
-
-                    if let Value::Object(ref mut map) = invoice {
-                        map.insert("outOrIn".to_string(), Value::from(item.invoice_type));
-
-                        let xml_base64 = item
-                            .xml_data
-                            .as_ref()
-                            .map(|xml| STANDARD.encode(xml.as_bytes()));
-
-                        map.insert(
-                            "xml".to_string(),
-                            match xml_base64 {
-                                Some(value) => Value::String(value),
-                                None => Value::Null,
-                            },
-                        );
-                    }
-
-                    invoice
-                })
-                .collect();
-
-            let payload = serde_json::json!({
-                "data": datas
-            });
+            let payload = upload_payload(batch);
 
             // Chờ kết quả request để xác định trạng thái DB.
-            match self.auth.post_data(&payload, token, type_app).await {
+            let sent = match target {
+                UploadTarget::App { token, type_app } => self
+                    .auth
+                    .post_data(&payload, token, type_app)
+                    .await
+                    .map_err(anyhow::Error::from),
+                UploadTarget::Web { web, account } => {
+                    web.save(account, &payload).await.map(|()| Value::Null)
+                }
+            };
+            let web_failed = sent.is_err() && matches!(target, UploadTarget::Web { .. });
+            match sent {
                 Ok(result) => {
                     let mut batch_success = 0usize;
                     let mut batch_failed = 0usize;
@@ -1099,6 +1275,7 @@ impl TaxSyncWorker {
                         self.observer.as_ref(),
                         tax_code,
                         invoice_type,
+                        batch,
                         TaskStatus::Running,
                         processed,
                         total,
@@ -1152,6 +1329,7 @@ impl TaxSyncWorker {
                         self.observer.as_ref(),
                         tax_code,
                         invoice_type,
+                        batch,
                         TaskStatus::Running,
                         processed,
                         total,
@@ -1163,14 +1341,15 @@ impl TaxSyncWorker {
             }
 
             // Hoàn tất cập nhật trạng thái batch hiện tại rồi mới dừng.
-            if cancel.is_cancelled() {
+            // Web vừa đóng hoặc lưu lỗi: dừng lượt này để lượt sau chọn lại đường gửi.
+            if cancel.is_cancelled() || web_failed {
                 break;
             }
 
             // Delay giữa các batch.
             tokio::select! {
                 _ = cancel.cancelled() => break,
-                _ = sleep(Duration::from_millis(self.config.delay_ms)) => {}
+                _ = wait_setting(&self.settings, |s| Duration::from_millis(s.upload_delay_ms)) => {}
             }
         }
 
@@ -1180,6 +1359,7 @@ impl TaxSyncWorker {
                 self.observer.as_ref(),
                 tax_code,
                 invoice_type,
+                &[],
                 TaskStatus::Cancelled,
                 processed,
                 total,
@@ -1195,6 +1375,7 @@ impl TaxSyncWorker {
                 self.observer.as_ref(),
                 tax_code,
                 invoice_type,
+                &[],
                 TaskStatus::CompletedWithErrors,
                 processed,
                 total,
@@ -1210,6 +1391,7 @@ impl TaxSyncWorker {
                 self.observer.as_ref(),
                 tax_code,
                 invoice_type,
+                &[],
                 TaskStatus::Completed,
                 processed,
                 total,
@@ -1238,6 +1420,7 @@ fn report_upload_progress(
     observer: &dyn SyncObserver,
     tax_code: &str,
     invoice_type: u8,
+    batch: &[InvoiceUpload],
     status: TaskStatus,
     completed: usize,
     total: usize,
@@ -1245,6 +1428,18 @@ fn report_upload_progress(
     success: Option<bool>,
     error: Option<String>,
 ) {
+    // Một lô có thể gồm nhiều loại hóa đơn và nhiều ngày.
+    let mut invoice_types: Vec<u8> = batch.iter().map(|item| item.invoice_type).collect();
+    invoice_types.sort_unstable();
+    invoice_types.dedup();
+    let dates = || {
+        batch
+            .iter()
+            .filter_map(|item| invoice_date_vietnam(&item.invoice).ok())
+    };
+    let invoice_date = dates().min();
+    let invoice_date_to = dates().max().filter(|to| Some(to) != invoice_date.as_ref());
+
     observer.on_progress(TaskProgress {
         tax_code: tax_code.to_string(),
         task: InvoiceTask::Upload,
@@ -1252,8 +1447,10 @@ fn report_upload_progress(
         completed,
         total: Some(total),
         message: message.into(),
-        invoice_type: invoice_type,
-        invoice_date: None,
+        invoice_type,
+        invoice_types,
+        invoice_date,
+        invoice_date_to,
         invoice_number: None,
         invoice_serial: None,
         success,
@@ -1266,4 +1463,195 @@ fn is_rate_limited(error: &anyhow::Error) -> bool {
     error
         .downcast_ref::<TaxSyncError>()
         .is_some_and(|e| e.is_rate_limited())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Stub;
+
+    impl CaptchaSolver for Stub {
+        fn solve(&self, _svg: &str) -> std::result::Result<String, String> {
+            Err("không dùng trong test".to_string())
+        }
+    }
+
+    impl SyncObserver for Stub {
+        fn on_progress(&self, _progress: TaskProgress) {}
+        fn on_notification(&self, _tax_accounts: &Vec<TaxAccount>) {}
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn blocked_tax_code_moves_to_slowed_lane() {
+        let dir = std::env::temp_dir().join(format!("vaone-worker-{}", uuid::Uuid::new_v4()));
+        let worker = TaxSyncWorker::new(
+            Database::new(dir.join("test.sqlite3")).unwrap(),
+            dir.join("invoices"),
+            Arc::new(Stub),
+            Arc::new(Stub),
+            TaxSyncWorkerConfig::new(SyncSettings::default()),
+        )
+        .unwrap();
+        let claim = |lane, tax_code| worker.claim(lane, Job::Detail, tax_code);
+
+        let held = claim(Lane::Normal, "A").await;
+        assert!(held.is_some());
+        assert!(claim(Lane::Slowed, "A").await.is_none());
+
+        worker
+            .request_queue
+            .set_tax_code_cooldown("A", Duration::from_secs(180))
+            .await;
+        assert!(claim(Lane::Slowed, "A").await.is_none(), "đang tạm dừng");
+        assert!(claim(Lane::Normal, "B").await.is_some());
+
+        tokio::time::sleep(Duration::from_secs(181)).await;
+        assert!(claim(Lane::Slowed, "A").await.is_none(), "luồng kia còn giữ");
+        drop(held);
+        assert!(claim(Lane::Normal, "A").await.is_none());
+        assert!(claim(Lane::Slowed, "A").await.is_some());
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Web giả: ghi lại các lô nhận được, lưu lỗi khi `fail` bật.
+    #[derive(Default)]
+    struct FakeWeb {
+        fail: AtomicBool,
+        manual: AtomicBool,
+        saved: Mutex<Vec<Value>>,
+    }
+
+    #[async_trait]
+    impl WebUploader for FakeWeb {
+        fn try_begin(&self, _tax_code: &str) -> bool {
+            !self.manual.load(Ordering::SeqCst)
+        }
+        fn finish(&self, _tax_code: &str) {}
+        fn is_ready(&self, _account: &TaxAccount) -> bool {
+            true
+        }
+        async fn save(&self, _account: &TaxAccount, payload: &Value) -> Result<()> {
+            if self.fail.load(Ordering::SeqCst) {
+                return Err(anyhow!("web lưu lỗi"));
+            }
+            self.saved.lock().unwrap().push(payload.clone());
+            Ok(())
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn auto_sync_saves_through_web_and_marks_status() {
+        const TAX: &str = "0101234567";
+        let dir = std::env::temp_dir().join(format!("vaone-web-{}", uuid::Uuid::new_v4()));
+        let db = Database::new(dir.join("test.sqlite3")).unwrap();
+        db.connect()
+            .unwrap()
+            .execute(
+                "INSERT INTO tax_accounts (tax_code, username, password_key, start_date, auto_sync, type_app)
+                 VALUES (?1, 'u', 'k', '2026-12-01', 1, 'vaShop')",
+                [TAX],
+            )
+            .unwrap();
+
+        let invoices = InvoiceDatabase::for_tax_code(dir.join("invoices"), TAX).unwrap();
+        invoices.ensure_sync_day(TAX, 1, "2026-12-20").unwrap();
+        for key in ["a", "b"] {
+            invoices
+                .connect()
+                .unwrap()
+                .execute(
+                    "INSERT INTO sync_invoices (tax_code, invoice_type, invoice_key, invoice_date, summary_json)
+                     VALUES (?1, 1, ?2, '2026-12-20', x'00')",
+                    [TAX, key],
+                )
+                .unwrap();
+        }
+        // "a" có XML, "b" cơ quan thuế không có XML nên chỉ có chi tiết.
+        let detail = Some(json!({ "tdlap": "2026-12-20T01:00:00Z", "shdon": 1 }));
+        invoices
+            .save_invoice_detail(TAX, 1, "a", &detail, &Some("<x/>".into()))
+            .unwrap();
+        invoices.save_invoice_detail(TAX, 1, "b", &detail, &None).unwrap();
+
+        let web = Arc::new(FakeWeb::default());
+        let worker = TaxSyncWorker::new(
+            db.clone(),
+            dir.join("invoices"),
+            Arc::new(Stub),
+            Arc::new(Stub),
+            TaxSyncWorkerConfig::new(SyncSettings::default()),
+        )
+        .unwrap()
+        .with_web_uploader(web.clone());
+        let upload = || worker.upload_once(CancellationToken::new());
+
+        // Người dùng đang tự đồng bộ trên web: chờ lượt sau, không gửi trùng.
+        web.manual.store(true, Ordering::SeqCst);
+        assert!(upload().await.unwrap());
+        assert!(web.saved.lock().unwrap().is_empty());
+        web.manual.store(false, Ordering::SeqCst);
+
+        // Web lưu lỗi: giữ hóa đơn lại để đẩy tiếp.
+        web.fail.store(true, Ordering::SeqCst);
+        assert!(upload().await.unwrap());
+        assert_eq!(invoices.get_invoice_counts().unwrap().failed_upload, 2);
+        web.fail.store(false, Ordering::SeqCst);
+
+        // Web báo đã lưu: ghi trạng thái cho cả hóa đơn không có XML.
+        assert!(!upload().await.unwrap());
+        let counts = invoices.get_invoice_counts().unwrap();
+        assert_eq!((counts.pending_upload, counts.failed_upload), (0, 0));
+        {
+            let saved = web.saved.lock().unwrap();
+            assert_eq!(saved.len(), 1);
+            let data = saved[0]["data"].as_array().unwrap();
+            assert_eq!(data.len(), 2);
+            assert_eq!(data[0]["outOrIn"], 1);
+            assert_eq!(data[0]["xml"], STANDARD.encode("<x/>"));
+            assert_eq!(data[1]["xml"], Value::Null);
+        }
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn upload_progress_reports_types_and_dates_of_batch() {
+        #[derive(Default)]
+        struct Recorder(Mutex<Vec<TaskProgress>>);
+        impl SyncObserver for Recorder {
+            fn on_progress(&self, progress: TaskProgress) {
+                self.0.lock().unwrap().push(progress);
+            }
+            fn on_notification(&self, _tax_accounts: &Vec<TaxAccount>) {}
+        }
+        let item = |invoice_type: u8, tdlap: &str| InvoiceUpload {
+            tax_code: "0101234567".into(),
+            invoice_key: tdlap.into(),
+            invoice_type,
+            invoice: json!({ "tdlap": tdlap }),
+            xml_data: None,
+        };
+        // 17:00Z đã sang ngày hôm sau theo giờ Việt Nam.
+        let mixed = [
+            item(2, "2026-12-20T17:00:00Z"),
+            item(1, "2026-12-18T17:00:00Z"),
+            item(2, "2026-12-19T17:00:00Z"),
+        ];
+        let recorder = Recorder::default();
+        for batch in [&mixed[..], &mixed[..1]] {
+            report_upload_progress(
+                &recorder, "0101234567", 1, batch, TaskStatus::Running, 0, 3, "", None, None,
+            );
+        }
+
+        let seen = recorder.0.lock().unwrap();
+        assert_eq!(seen[0].invoice_types, vec![1, 2]);
+        assert_eq!(seen[0].invoice_date.as_deref(), Some("2026-12-19"));
+        assert_eq!(seen[0].invoice_date_to.as_deref(), Some("2026-12-21"));
+        assert_eq!(seen[1].invoice_types, vec![2]);
+        assert_eq!(seen[1].invoice_date.as_deref(), Some("2026-12-21"));
+        assert_eq!(seen[1].invoice_date_to, None);
+    }
 }

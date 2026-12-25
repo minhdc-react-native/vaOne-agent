@@ -6,39 +6,29 @@ import {
     isEnabled,
 } from "@tauri-apps/plugin-autostart";
 
-import AppWindow, { hideWindow, IWindowConfig } from "../components/AppWindow";
-import Button from "../components/Button";
+import AppWindow, { IWindowConfig } from "../components/AppWindow";
 import Switch from "../components/Switch";
 
-import { useAppStore } from "../stores/app.store";
-import { Divider } from "../components/Divider";
+import { showNotification } from "../lib/notification";
+import { UpdateCard } from "../features/UpdateCard";
+import { SyncSettingsCard } from "../features/SyncSettingsCard";
 
 interface AgentInfo {
     name: string;
     version: string;
-    os: string;
 }
 
 export default function SettingsPage() {
-    const delayRequest = useAppStore((s) => s.delayRequest);
-    const setDelayRequest = useAppStore((s) => s.setDelayRequest);
-
     const [info, setInfo] = useState<AgentInfo>();
 
-    const [delay, setDelay] = useState(0);
-
     const [autoStart, setAutoStart] = useState(false);
-    const [savedAutoStart, setSavedAutoStart] =
-        useState(false);
+    const [savingAutoStart, setSavingAutoStart] = useState(false);
 
     const loadData = async () => {
         try {
             const enabled = await isEnabled();
 
             setAutoStart(enabled);
-            setSavedAutoStart(enabled);
-
-            setDelay(delayRequest);
 
             const agent =
                 await invoke<AgentInfo>("get_agent_info");
@@ -65,115 +55,53 @@ export default function SettingsPage() {
                 reload
             );
         };
-    }, [delayRequest]);
+    }, []);
 
-    const handleSave = async () => {
+    // Đổi là lưu ngay; lỗi thì trả công tắc về trạng thái cũ.
+    const handleAutoStartChange = async (enabled: boolean) => {
+        setAutoStart(enabled);
+        setSavingAutoStart(true);
         try {
-            if (autoStart !== savedAutoStart) {
-                if (autoStart) {
-                    await enable();
-                } else {
-                    await disable();
-                }
-
-                setSavedAutoStart(autoStart);
-            }
-
-            if (delay !== delayRequest) {
-                setDelayRequest(delay);
-            }
-
-            await hideWindow();
+            await (enabled ? enable() : disable());
+            showNotification({
+                type: "success",
+                message: enabled ? "Đã bật tự khởi động" : "Đã tắt tự khởi động",
+            });
         } catch (err) {
-            console.error(err);
+            setAutoStart(!enabled);
+            showNotification({ type: "error", message: `Không lưu được cài đặt tự khởi động: ${err}` });
+        } finally {
+            setSavingAutoStart(false);
         }
-    };
-
-    const handleClose = async () => {
-
-        setAutoStart(savedAutoStart);
-        setDelay(delayRequest);
-
-        await hideWindow();
     };
 
     const config: IWindowConfig = useMemo(() => { return { name: "settings" } }, [])
 
     if (!info) {
         return (
-            <AppWindow title="Cài đặt" icon="Cog" config={config}>
-                <div className="flex h-full w-82.5 items-center justify-center">
-                    Loading...
+            <AppWindow title="Cài đặt" config={config}>
+                <div className="flex h-full w-full items-center justify-center">
+                    Đang tải...
                 </div>
             </AppWindow>
         );
     }
 
     return (
-        <AppWindow title="Cài đặt" icon="Cog" config={config}>
-            <div className="flex h-full w-82.5 flex-col justify-between p-4">
-                <div className="space-y-2">
-                    <div className="text-4xl flex justify-center pb-4 text-gray-500"><span className="pr-2 font-semibold text-red-700">vaOne</span>plugin</div>
-                    <div className="flex items-center justify-between">
-
-                        <span className="text-sm text-gray-500">
-                            Version
-                        </span>
-
-                        <span className="font-medium">
-                            {info.version}
-                        </span>
-
-                    </div>
-
-                    <div className="flex items-center justify-between">
-
-                        <span className="text-sm text-gray-500">
-                            Operating System
-                        </span>
-
-                        <span className="font-medium">
-                            {info.os}
-                        </span>
-
-                    </div>
-
+        <AppWindow title="Cài đặt" config={config}>
+            <div className="grid h-full w-full grid-cols-2 content-start gap-2 bg-background p-2">
+                <div className="space-y-3 rounded-lg border border-border bg-white p-4">
+                    <div className="text-lg flex text-gray-500"><span className="pr-1 font-semibold text-primary">vaOne</span>plugin</div>
                     <Switch
-                        label="Auto Start"
-                        description="Khởi động cùng hệ điều hành."
+                        label="Tự khởi động"
+                        description="Mở ứng dụng khi đăng nhập vào máy."
                         checked={autoStart}
-                        onChange={setAutoStart}
+                        disabled={savingAutoStart}
+                        onChange={handleAutoStartChange}
                     />
-
-                    {/* <Input
-                        label="Delay Request (ms)"
-                        labelPosition="left"
-                        type="number"
-                        value={delay}
-                        onChange={(e) =>
-                            setDelay(Number(e.target.value))
-                        }
-                    /> */}
-
                 </div>
-
-                {/* Footer */}
-                <Divider />
-                <div className="flex justify-end gap-2">
-
-                    <Button
-                        variant="secondary"
-                        onClick={handleClose}
-                    >
-                        Đóng
-                    </Button>
-
-                    <Button onClick={handleSave}>
-                        Lưu
-                    </Button>
-
-                </div>
-
+                <UpdateCard version={info.version} />
+                <SyncSettingsCard />
             </div>
         </AppWindow>
     );

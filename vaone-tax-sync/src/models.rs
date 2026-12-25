@@ -43,7 +43,12 @@ pub struct TaskProgress {
     pub total: Option<usize>,
     pub message: String,
     pub invoice_type: u8,
+    /// Các loại hóa đơn đang xử lý; một lô đẩy lên ứng dụng có thể gồm nhiều loại.
+    pub invoice_types: Vec<u8>,
+    /// Ngày hóa đơn đang xử lý (YYYY-MM-DD).
     pub invoice_date: Option<String>,
+    /// Ngày cuối, chỉ có khi đang xử lý nhiều ngày cùng lúc.
+    pub invoice_date_to: Option<String>,
     pub invoice_number: Option<i64>,
     pub invoice_serial: Option<String>,
     pub success: Option<bool>,
@@ -59,7 +64,6 @@ pub struct FetchAllProgress {
     pub current_from: String,
     pub current_to: String,
     pub page: usize,
-    pub message: String,
 }
 
 #[derive(Debug, Clone)]
@@ -79,6 +83,7 @@ pub struct SyncRequest {
 #[derive(Debug)]
 pub struct InvoiceDetailRetry {
     pub invoice_key: String,
+    pub invoice_date: String,
     pub nbmst: String,
     pub khhdon: String,
     pub shdon: i64,
@@ -281,4 +286,48 @@ pub struct InvoiceUpload {
     pub invoice_type: u8,
     pub invoice: Value,
     pub xml_data: Option<String>,
+}
+
+/// Số liệu rút gọn của một mã số thuế cho màn hình Tổng quan.
+/// Các nhóm không giao nhau: mỗi hóa đơn chỉ nằm trong tối đa một nhóm.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct InvoiceCounts {
+    pub total: i64,
+    pub pending_detail: i64,
+    pub failed_detail: i64,
+    pub pending_upload: i64,
+    pub failed_upload: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InvoiceKey {
+    pub invoice_type: u8,
+    pub invoice_key: String,
+}
+
+/// Bộ lọc hóa đơn chưa đồng bộ; ngày dạng YYYY-MM-DD.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UnsyncedFilter {
+    pub invoice_type: Option<u8>,
+    pub from_date: Option<String>,
+    pub to_date: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnsyncedInvoice {
+    pub invoice_type: u8,
+    pub invoice_key: String,
+    pub khmshdon: Option<i64>,
+    pub khhdon: Option<String>,
+    pub shdon: Option<i64>,
+    pub invoice_date: String,
+    /// Người bán với hóa đơn mua vào, người mua với hóa đơn bán ra.
+    pub partner_tax_code: Option<String>,
+    pub partner_name: Option<String>,
+    pub tgtttbso: Option<f64>,
+    pub tthai: Option<i64>,
+    pub upload_error: Option<String>,
 }

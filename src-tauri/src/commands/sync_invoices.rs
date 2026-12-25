@@ -2,11 +2,13 @@ use tauri::State;
 use vaone_tax_sync::{
     database::Database,
     db::invoice_database::InvoiceDatabaseManager,
+    global_request_queue::SlowedTaxCode,
     models::{InvoiceStats, SyncDay, SyncInvoiceFilters, SyncInvoicePage},
+    settings::SyncSettings,
 };
 
 use crate::commands::system::run_blocking;
-use crate::services::worker_manage::TaxSyncWorkerManager;
+use crate::services::{web_sync, worker_manage::TaxSyncWorkerManager};
 
 // Các command dưới đây đọc/ghi SQLite: chạy async + spawn_blocking để không
 // chặn main thread (command sync trong Tauri v2 chạy trên main thread).
@@ -71,6 +73,7 @@ pub async fn reset_sync_status(
     manager: State<'_, TaxSyncWorkerManager>,
 ) -> std::result::Result<(), String> {
     let db_manager = invoice_db_manager.inner().clone();
+    let changed_tax_code = tax_code.clone();
     let result = run_blocking(move || {
         let invoice_db = db_manager.get(&tax_code).map_err(|e| e.to_string())?;
         invoice_db
@@ -88,6 +91,7 @@ pub async fn reset_sync_status(
     if app_sync {
         manager.notify_upload();
     }
+    web_sync::notify_changed(&changed_tax_code);
     result
 }
 
@@ -104,4 +108,40 @@ pub async fn stop_tax_sync_worker(manager: State<'_, TaxSyncWorkerManager>) -> R
 #[tauri::command]
 pub fn is_tax_sync_worker_running(manager: State<'_, TaxSyncWorkerManager>) -> bool {
     manager.is_running()
+}
+
+/// Cấu hình hiện hành kèm mặc định và giới hạn để giao diện kiểm tra dữ liệu nhập.
+#[derive(serde::Serialize)]
+pub struct SyncSettingsView {
+    current: SyncSettings,
+    defaults: SyncSettings,
+    min: SyncSettings,
+    max: SyncSettings,
+    /// Các MST đang bị gọi chậm lại do vừa bị chặn.
+    slowed: Vec<SlowedTaxCode>,
+}
+
+#[tauri::command]
+pub fn get_sync_settings(manager: State<'_, TaxSyncWorkerManager>) -> SyncSettingsView {
+    SyncSettingsView {
+        current: manager.settings(),
+        defaults: SyncSettings::default(),
+        min: SyncSettings::MIN,
+        max: SyncSettings::MAX,
+        slowed: manager.slowed_tax_codes(),
+    }
+}
+
+/// Lưu cấu hình và áp dụng ngay cho dịch vụ đang chạy.
+#[tauri::command]
+pub async fn save_sync_settings(
+    settings: SyncSettings,
+    db: State<'_, Database>,
+    manager: State<'_, TaxSyncWorkerManager>,
+) -> Result<(), String> {
+    let db = db.inner().clone();
+    let saved = settings.clone();
+    run_blocking(move || db.save_sync_settings(&saved).map_err(|e| e.to_string())).await?;
+    manager.update_settings(settings);
+    Ok(())
 }

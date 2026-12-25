@@ -28,3 +28,6 @@ zip = "2"
 base64 = "0.22"
 regex = "1"
 zstd = { version = "0.13", default-features = false }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "test-util"] }

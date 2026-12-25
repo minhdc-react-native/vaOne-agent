@@ -2,12 +2,14 @@ use std::future::Future;
 use std::time::Duration;
 
 use chrono::Datelike;
-use reqwest::Client;
+use reqwest::{Client, RequestBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     error::{Result, TaxSyncError},
+    global_request_queue::GlobalRequestQueue,
     models::{Captcha, TaxAccount},
 };
 
@@ -112,17 +114,69 @@ pub struct LoginResponse {
     pub name: String,
 }
 
-pub async fn get_captcha(http: &Client) -> Result<Captcha> {
-    let response = http
-        .get(CAPTCHA_URL)
+/// Gửi một request tới cơ quan thuế qua hàng đợi chung và đọc toàn bộ body.
+/// HTTP 429 trả về `RateLimited`, bị dừng trả về `Cancelled`.
+async fn send_queued(
+    request: RequestBuilder,
+    queue: &GlobalRequestQueue,
+    tax_code: &str,
+    cancel: &CancellationToken,
+    action: &str,
+) -> Result<String> {
+    let request = request
         .header("Accept", "application/json")
-        .send()
-        .await
-        .map_err(|e| TaxSyncError::Authentication(format!("Không thể lấy captcha: {e}")))?
-        .error_for_status()
-        .map_err(|e| TaxSyncError::Authentication(format!("API captcha trả về HTTP lỗi: {e}")))?;
+        .header("request-id", uuid::Uuid::new_v4().to_string());
 
-    let captcha: CaptchaResponse = response.json().await.map_err(|e| {
+    queue
+        .execute(tax_code, cancel, || async move {
+            let response = request
+                .send()
+                .await
+                .map_err(|e| TaxSyncError::Authentication(format!("{action}: {e}")))?;
+            let status = response.status();
+
+            queue
+                .check_rate_limit(tax_code, status, response.headers())
+                .await?;
+
+            let body = response.text().await.map_err(|e| {
+                TaxSyncError::Authentication(format!("{action}, không đọc được response: {e}"))
+            })?;
+
+            if !status.is_success() {
+                return Err(TaxSyncError::Authentication(format!(
+                    "{action}, HTTP {status}: {}",
+                    truncate_body(&body)
+                ))
+                .into());
+            }
+
+            Ok(body)
+        })
+        .await
+        .map_err(|error| {
+            error
+                .downcast::<TaxSyncError>()
+                .unwrap_or_else(|e| TaxSyncError::Authentication(e.to_string()))
+        })
+}
+
+pub async fn get_captcha(
+    http: &Client,
+    queue: &GlobalRequestQueue,
+    tax_code: &str,
+    cancel: &CancellationToken,
+) -> Result<Captcha> {
+    let body = send_queued(
+        http.get(CAPTCHA_URL),
+        queue,
+        tax_code,
+        cancel,
+        "Không thể lấy captcha",
+    )
+    .await?;
+
+    let captcha: CaptchaResponse = serde_json::from_str(&body).map_err(|e| {
         TaxSyncError::Authentication(format!("Không thể đọc response captcha: {e}"))
     })?;
 
@@ -157,17 +211,21 @@ impl TaxAuthService {
     /// `solve_captcha` nhận nội dung captcha và trả về đáp án.
     /// Mật khẩu được truyền riêng để có thể lấy từ macOS Keychain
     /// thay vì lưu trực tiếp trong SQLite.
+    /// Cả ba request (captcha, đăng nhập, profile) đều đi qua hàng đợi chung.
     pub async fn login<F, Fut>(
         &self,
         account: &TaxAccount,
         password: &str,
+        queue: &GlobalRequestQueue,
+        cancel: &CancellationToken,
         solve_captcha: F,
     ) -> Result<LoginResponse>
     where
         F: FnOnce(&str) -> Fut,
         Fut: Future<Output = Result<String>>,
     {
-        let captcha = get_captcha(&self.http).await?;
+        let tax_code = account.tax_code.as_str();
+        let captcha = get_captcha(&self.http, queue, tax_code, cancel).await?;
 
         // Giải captcha bằng hàm do ứng dụng cung cấp.
         let captcha_value = solve_captcha(&captcha.cvalue).await?;
@@ -187,31 +245,14 @@ impl TaxAuthService {
             cvalue: captcha_value,
         };
 
-        let response = self
-            .http
-            .post(LOGIN_URL)
-            .header("Accept", "application/json")
-            .header("Content-Type", "application/json")
-            .header("request-id", uuid::Uuid::new_v4().to_string())
-            .json(&payload)
-            .send()
-            .await
-            .map_err(|e| {
-                TaxSyncError::Authentication(format!("Không thể gửi yêu cầu đăng nhập: {e}"))
-            })?;
-
-        let status = response.status();
-        let body = response.text().await.map_err(|e| {
-            TaxSyncError::Authentication(format!("Không thể đọc response đăng nhập: {e}"))
-        })?;
-
-        if !status.is_success() {
-            return Err(TaxSyncError::Authentication(format!(
-                "Đăng nhập thất bại, HTTP {}: {}",
-                status,
-                truncate_body(&body)
-            )));
-        }
+        let body = send_queued(
+            self.http.post(LOGIN_URL).json(&payload),
+            queue,
+            tax_code,
+            cancel,
+            "Đăng nhập thất bại",
+        )
+        .await?;
 
         // 4. Đọc token.
         // Hỗ trợ response dạng {"token":"..."},
@@ -219,22 +260,19 @@ impl TaxAuthService {
         let token = parse_token(&body)?;
 
         // 5. API không trả expires_in, nên dùng mặc định 24 giờ.
-        let profile = self
-            .http
-            .get(PROFILE_URL)
-            .bearer_auth(&token)
-            .header("Accept", "application/json")
-            .header("Content-Type", "application/json")
-            .header("request-id", uuid::Uuid::new_v4().to_string())
-            .send()
-            .await
-            .map_err(|e| {
-                TaxSyncError::Authentication(format!("Không thể lấy thông tin profile: {e}"))
-            })?
-            .error_for_status()
-            .map_err(|e| TaxSyncError::Authentication(format!("Lấy profile thất bại: {e}")))?;
+        let profile = send_queued(
+            self.http
+                .get(PROFILE_URL)
+                .bearer_auth(&token)
+                .header("Content-Type", "application/json"),
+            queue,
+            tax_code,
+            cancel,
+            "Lấy profile thất bại",
+        )
+        .await?;
 
-        let profile_json: serde_json::Value = profile.json().await.map_err(|e| {
+        let profile_json: serde_json::Value = serde_json::from_str(&profile).map_err(|e| {
             TaxSyncError::Authentication(format!("Không thể đọc dữ liệu profile: {e}"))
         })?;
 

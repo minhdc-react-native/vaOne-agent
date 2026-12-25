@@ -1,3 +1,6 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
@@ -43,7 +46,7 @@ pub fn check_update_on_startup(app: AppHandle, silent: Option<bool>) {
                         }
 
                         tauri::async_runtime::spawn(async move {
-                            if let Err(err) = update_and_restart(app.clone(), current_version).await
+                            if let Err(err) = update_and_restart(app.clone(), current_version, true).await
                             {
                                 eprintln!("Update failed: {}", err);
                             }
@@ -123,6 +126,45 @@ pub fn check_update_on_startup(app: AppHandle, silent: Option<bool>) {
 //     });
 // }
 
+/// Kiểm tra phiên bản mới, không hiện hộp thoại (dùng cho trang Cài đặt).
+pub async fn fetch_update(app: &AppHandle) -> anyhow::Result<Option<UpdateAvailablePayload>> {
+    let update = app
+        .updater_builder()
+        .timeout(Duration::from_secs(20))
+        .build()?
+        .check()
+        .await?;
+    Ok(update.map(|update| UpdateAvailablePayload {
+        current_version: app.package_info().version.to_string(),
+        new_version: update.version.clone(),
+        notes: update
+            .body
+            .filter(|notes| !notes.trim().is_empty())
+            .unwrap_or_else(|| "Không có ghi chú cập nhật.".to_string()),
+    }))
+}
+
+/// Chỉ cho phép một lượt cập nhật chạy tại một thời điểm.
+static UPDATING: AtomicBool = AtomicBool::new(false);
+
+struct UpdatingGuard;
+
+impl Drop for UpdatingGuard {
+    fn drop(&mut self) {
+        UPDATING.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Cập nhật và báo tiến trình ngay trên trang đang mở, không chuyển trang.
+pub async fn update_in_place(app: AppHandle) -> anyhow::Result<()> {
+    let version = app.package_info().version.to_string();
+    let result = update_and_restart(app.clone(), version, false).await;
+    if let Err(err) = &result {
+        let _ = app.emit("update-failed", err.to_string());
+    }
+    result
+}
+
 fn emit_progress(progress: serde_json::Value) {
     if let Some(app) = APP_HANDLE.get() {
         // Không sleep ở đây: hàm được gọi cho từng chunk tải về, trong async.
@@ -130,12 +172,23 @@ fn emit_progress(progress: serde_json::Value) {
     }
 }
 
-pub async fn update_and_restart(app: AppHandle, current_version: String) -> anyhow::Result<()> {
-    let Some(update) = app.updater()?.check().await? else {
-        println!("Already latest.");
+/// `show_page`: chuyển cửa sổ chính sang trang /update để hiện tiến trình.
+pub async fn update_and_restart(
+    app: AppHandle,
+    current_version: String,
+    show_page: bool,
+) -> anyhow::Result<()> {
+    if UPDATING.swap(true, Ordering::SeqCst) {
+        // Lượt đang chạy vẫn tiếp tục phát tiến trình.
+        println!("[UPDATE] Already running");
         return Ok(());
+    }
+    let _guard = UpdatingGuard;
+
+    let Some(update) = app.updater()?.check().await? else {
+        anyhow::bail!("Không còn phiên bản mới để cài đặt");
     };
-    if let Some(window) = app.get_webview_window("main") {
+    if let Some(window) = app.get_webview_window("main").filter(|_| show_page) {
         let _ = window.show();
         let _ = window.set_focus();
 

@@ -12,8 +12,7 @@ use crate::services::progress_store::ProgressStore;
 use crate::services::tct::tax_sync_adapter::{ConsoleSyncObserver, LocalCaptchaSolver};
 use crate::services::update::check_update_on_startup;
 use crate::services::worker_manage::TaxSyncWorkerManager;
-use crate::state::{APP_STATE, MAIN_READY, SYNC_MENU};
-use crate::state::{CURRENT_ROUTE, ONLINE_MENU};
+use crate::state::{APP_STATE, CURRENT_ROUTE, MAIN_READY, WEB_APPS_MENU};
 use crate::utils::public::navigate_to_route;
 use serde_json::Value;
 use std::path::PathBuf;
@@ -21,7 +20,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
-    tray::TrayIconBuilder,
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     App, Listener, Manager,
 };
 use tauri_plugin_notification::NotificationExt;
@@ -29,8 +28,6 @@ use vaone_tax_sync::database::Database;
 use vaone_tax_sync::db::invoice_database::InvoiceDatabaseManager;
 use vaone_tax_sync::worker::TaxSyncWorkerConfig;
 use vaone_tax_sync::TaxSyncWorker;
-
-const LINE_TEXT: &str = "------------------------------";
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -43,7 +40,8 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_single_instance::init(|_, _, _| {
-            println!("Application is already running.");
+            // Mở lại app khi đang chạy: đưa bảng điều khiển lên thay vì im lặng.
+            navigate_to_route("/dashboard");
         }))
         // Splash được tạo ẩn (tauri.conf.json: visible=false) và chỉ hiện khi
         // splash.html đã load xong (kể cả logo), tránh nháy màn hình trắng.
@@ -67,54 +65,52 @@ pub fn run() {
             let window = app.get_webview_window("main").unwrap();
             let window_clone = window.clone();
             let _ = window_clone.hide();
-            let online = MenuItem::with_id(
+            let web_apps = MenuItem::with_id(
                 app,
-                "online",
-                "○ Chưa kết nối nguồn hóa đơn",
+                "web-apps",
+                services::web_sync::menu_text(),
                 true,
                 None::<&str>,
             )?;
-            let _ = ONLINE_MENU.set(online.clone());
+            let _ = WEB_APPS_MENU.set(web_apps.clone());
 
-            let sync = MenuItem::with_id(app, "sync", LINE_TEXT, false, None::<&str>)?;
-
-            let _ = SYNC_MENU.set(sync.clone());
-
-            let check_update =
-                MenuItem::with_id(app, "update", "Kiểm tra phiên bản", true, None::<&str>)?;
-
-            // Menu Tổng cục thuế
-            let tax_menu = MenuItem::with_id(
+            let dashboard = MenuItem::with_id(
                 app,
-                "tax_config",
-                "Cấu hình kết nối tổng cục thuế",
+                "dashboard",
+                "Mở bảng điều khiển",
                 true,
                 None::<&str>,
             )?;
 
-            let settings = MenuItem::with_id(app, "settings", "Cài đặt", true, None::<&str>)?;
             let separator = PredefinedMenuItem::separator(app)?;
             let quit = MenuItem::with_id(app, "quit", "Thoát ứng dụng", true, None::<&str>)?;
 
             let menu = Menu::with_items(
                 app,
                 &[
-                    &online,
-                    &sync,
-                    &tax_menu,
-                    // &separator,
-                    &settings,
-                    &check_update,
+                    &dashboard,
+                    &web_apps,
                     &separator,
                     &quit,
                 ],
             )?;
 
-            let _tray = TrayIconBuilder::with_id("main")
+            let _tray = TrayIconBuilder::with_id(services::tray_status::TRAY_ID)
                 .icon(app.default_window_icon().unwrap().clone())
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .tooltip("vaOne plugin")
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        rect,
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        services::popup::toggle(tray.app_handle(), rect);
+                    }
+                })
                 .build(app)?;
 
             crate::state::APP_HANDLE
@@ -202,6 +198,12 @@ pub fn run() {
 
             println!("[STARTUP] After database connect: {:?}", start.elapsed());
 
+            // Lỗi đọc cấu hình không được chặn ứng dụng khởi động.
+            let sync_settings = db.load_sync_settings().unwrap_or_else(|e| {
+                eprintln!("[STARTUP] Không đọc được cấu hình đồng bộ, dùng mặc định: {e}");
+                Default::default()
+            });
+
             let captcha_solver = Arc::new(LocalCaptchaSolver);
 
             let sync_observer = Arc::new(ConsoleSyncObserver);
@@ -211,8 +213,9 @@ pub fn run() {
                 app_data_dir.join("invoices"),
                 captcha_solver,
                 sync_observer,
-                TaxSyncWorkerConfig::new(),
-            )?);
+                TaxSyncWorkerConfig::new(sync_settings),
+            )?
+            .with_web_uploader(services::web_sync::hub()));
 
             let worker_manager = TaxSyncWorkerManager::new(worker);
 
@@ -235,23 +238,14 @@ pub fn run() {
         })
         // HANDLE MENU CLICK
         .on_menu_event(|app, event| match event.id.as_ref() {
-            "online" => {
-                let _ = navigate_to_route("/login");
-            }
-            "sync" => {
-                let _ = navigate_to_route("/get-invoices");
-            }
-            "update" => {
-                let _ = check_update_on_startup(app.clone(), Some(false));
+            "web-apps" => {
+                let _ = navigate_to_route("/web-apps");
             }
             "report" => {
                 let _ = navigate_to_route("/report");
             }
-            "tax_config" => {
-                let _ = navigate_to_route("/tax-config");
-            }
-            "settings" => {
-                let _ = navigate_to_route("/settings");
+            "dashboard" => {
+                let _ = navigate_to_route("/dashboard");
             }
             "quit" => {
                 let _ = navigate_to_route("/quit");
@@ -261,6 +255,9 @@ pub fn run() {
         // REGISTER COMMAND
         .invoke_handler(tauri::generate_handler![
             commands::system::quit_app,
+            commands::system::popup_ready,
+            commands::system::open_main_route,
+            commands::overview::get_overview,
             commands::system::get_agent_info,
             commands::system::set_current_route,
             commands::system::connect_invoice,
@@ -279,6 +276,7 @@ pub fn run() {
             commands::system::sync_current_progress,
             commands::system::get_report_template,
             commands::system::install_update,
+            commands::system::fetch_update,
             commands::system::check_update,
             commands::tax_accounts::get_tax_accounts,
             commands::tax_accounts::create_tax_account,
@@ -294,7 +292,14 @@ pub fn run() {
             commands::sync_invoices::reset_sync_status,
             commands::sync_invoices::start_tax_sync_worker,
             commands::sync_invoices::stop_tax_sync_worker,
-            commands::sync_invoices::is_tax_sync_worker_running
+            commands::sync_invoices::is_tax_sync_worker_running,
+            commands::sync_invoices::get_sync_settings,
+            commands::sync_invoices::save_sync_settings,
+            commands::web_apps::get_nav_counts,
+            commands::web_apps::get_web_apps,
+            commands::web_apps::get_unsynced_invoices,
+            commands::web_apps::get_unsynced_keys,
+            commands::web_apps::sync_invoices_via_web
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -377,50 +382,6 @@ fn start_worker(app: &tauri::AppHandle) {
     if let Some(manager) = app.try_state::<TaxSyncWorkerManager>() {
         if let Err(e) = manager.start() {
             eprintln!("Failed to start worker: {e}");
-        }
-    }
-}
-
-/// Khoảng cách tối thiểu giữa 2 lần cập nhật menu tiến trình.
-/// Mỗi lần set_text/set_enabled là một lượt chờ main thread, nên không
-/// cập nhật cho từng hóa đơn.
-const PROGRESS_MIN_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
-static PROGRESS_LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
-
-pub fn progress_bar(done: Option<usize>, total: Option<usize>) {
-    if let Some(item) = SYNC_MENU.get() {
-        match (done, total) {
-            (Some(done), Some(total)) => {
-                let done = done.min(total);
-                // Luôn cập nhật lúc bắt đầu/kết thúc; ở giữa thì điều tiết.
-                let is_edge = done == 0 || done == total;
-                {
-                    let mut last = PROGRESS_LAST.lock().unwrap_or_else(|e| e.into_inner());
-                    let now = std::time::Instant::now();
-                    if !is_edge && last.is_some_and(|t| now - t < PROGRESS_MIN_INTERVAL) {
-                        return;
-                    }
-                    *last = Some(now);
-                }
-                let width = 10;
-                let filled = if total == 0 { 0 } else { done * width / total };
-                let percent = if total == 0 { 0 } else { done * 100 / total };
-                let text = format!(
-                    "[{}{}] {}/{} ({}%)",
-                    "■".repeat(filled),
-                    "□".repeat(width - filled),
-                    done,
-                    total,
-                    percent
-                );
-                // let text = format!("Tải hóa đơn: {}/{} ({}%)", done, total, percent);
-                let _ = item.set_enabled(true);
-                let _ = item.set_text(&text);
-            }
-            _ => {
-                let _ = item.set_enabled(false);
-                let _ = item.set_text(LINE_TEXT);
-            }
         }
     }
 }

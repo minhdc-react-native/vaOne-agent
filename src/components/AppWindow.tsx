@@ -1,5 +1,5 @@
 import { useEffect, type ReactNode } from "react";
-import { Maximize, Minimize, X } from "lucide-react";
+import { X } from "lucide-react";
 import Button from "./Button";
 import { trayApi } from "../api/axios/axiosClient";
 import { useEscape } from "../hook/useEscape";
@@ -9,13 +9,15 @@ import { IconLucide, IconName } from "./IconLucide";
 import { Tooltip } from "./Tooltip/Tooltip";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import clsx from "clsx";
+import { NavRail } from "./NavRail";
 type IWindowName = 'splash' | 'report' | 'settings' | 'loginTct' | 'getInvoiceTct' | 'loginMInvoice' |
-    'loginSaveInvoice' | 'loginEmpty' | 'blank' | 'update' | 'quit' | 'taxConfig' | 'historyInvoice' | 'progressTask';
+    'loginSaveInvoice' | 'loginEmpty' | 'blank' | 'update' | 'quit' | 'taxConfig' | 'historyInvoice' | 'progressTask' | 'dashboard' | 'webApps';
+
+const SHELL_PAGES: IWindowName[] = ['dashboard', 'taxConfig', 'historyInvoice', 'webApps', 'settings'];
 
 export interface IWindowConfig {
     name: IWindowName;
     show?: boolean;
-    fullScreen?: boolean;
 };
 interface AppWindowProps {
     config: IWindowConfig;
@@ -29,8 +31,6 @@ interface AppWindowProps {
         onConfirm?: () => Promise<boolean>;
         onClose?: () => void;
     }
-    fullScreen?: boolean;
-    setFullScreen?: (fullScreen: boolean) => void;
 }
 export const hideWindow = async (callBack?: {
     beforeClose?: () => Promise<void>;
@@ -52,7 +52,6 @@ export const hideWindow = async (callBack?: {
             data: {},
         });
     } else {
-        console.log('currentWindow>>', currentWindow);
         // Đóng đúng cửa sổ hiện tại, không tác động main.
         await currentWindow.close();
     }
@@ -67,9 +66,7 @@ export default function AppWindow({
     children,
     content,
     disableClose = false,
-    callBack,
-    fullScreen,
-    setFullScreen
+    callBack
 }: AppWindowProps) {
     const location = useLocation();
 
@@ -114,7 +111,7 @@ export default function AppWindow({
                 className="
                     flex
                     gap-2
-                    h-10
+                    h-9
                     items-center
                     justify-between
                     border-b
@@ -134,14 +131,9 @@ export default function AppWindow({
                     {title}
                 </span>}
                 {content}
-                {fullScreen !== undefined && <Tooltip title={fullScreen ? "Thu nhỏ" : "Toàn màn hình"}><Button
-                    onClick={() => setFullScreen?.(!fullScreen)} variant="ghost"
-                    iconOnly icon={fullScreen ? <Minimize size={15} /> : <Maximize size={15} />}
-                /></Tooltip>}
                 {!disableClose && <Tooltip title="Thoát"><Button
                     // disabled={disableClose}
                     onClick={() => {
-                        if (fullScreen) setFullScreen?.(false);
                         hideWindow(callBack);
                     }} variant="ghost"
                     iconOnly icon={<X size={15} />}
@@ -149,9 +141,12 @@ export default function AppWindow({
             </header>
 
             {/* Content */}
-            <main className="flex flex-1 overflow-auto">
-                {children}
-            </main>
+            <div className="flex min-h-0 flex-1">
+                {SHELL_PAGES.includes(config.name) && <NavRail />}
+                <main className="flex min-w-0 flex-1 overflow-auto">
+                    {children}
+                </main>
+            </div>
         </div>
     );
 }

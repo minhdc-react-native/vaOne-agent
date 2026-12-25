@@ -49,6 +49,8 @@ interface DialogProps {
     onCancel?: () => void;
     size?: DialogSize;
     closeIcon?: boolean;
+    /** Ẩn biểu tượng loại hộp thoại, dùng khi nội dung không phải thông báo. */
+    hideIcon?: boolean;
 }
 
 const typeConfig = {
@@ -90,7 +92,8 @@ export default function Dialog({
     onConfirm,
     onCancel,
     content,
-    closeIcon = false
+    closeIcon = false,
+    hideIcon = false
 }: DialogProps) {
     if (!open) return null;
 
@@ -98,15 +101,15 @@ export default function Dialog({
     const Icon = config.icon;
 
     return (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
-            <div className={clsx("rounded-xl bg-white p-2 shadow-lg", DIALOG_SIZE_CLASSES[size])}>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+            <div className={clsx("flex max-h-full min-w-0 flex-col rounded-xl bg-white p-2 shadow-lg", DIALOG_SIZE_CLASSES[size])}>
                 {/* Header */}
-                <div className="flex items-center gap-2">
-                    <div className={cn("rounded-full p-1", config.bg)}>
+                <div className="flex shrink-0 items-center gap-2">
+                    {!hideIcon && <div className={cn("rounded-full p-1", config.bg)}>
                         <Icon className={cn("h-5 w-5", config.color)} />
-                    </div>
+                    </div>}
 
-                    <div className="text-base font-semibold flex-1">
+                    <div className={cn("text-base font-semibold flex-1", hideIcon && "pl-1 text-lg")}>
                         {title || type.toUpperCase()}
                     </div>
                     {closeIcon && <Tooltip title="Thoát"><Button
@@ -121,9 +124,12 @@ export default function Dialog({
                         {message}
                     </div>
                 )}
-                {content}
+                {/* Nội dung cao hơn cửa sổ thì co lại hoặc cuộn, không đẩy nút ra ngoài */}
+                {content && <div className="mt-2 flex min-h-0 flex-col overflow-y-auto">
+                    {content}
+                </div>}
                 {/* Actions */}
-                {!closeIcon && <div className="mt-5 flex justify-end gap-2">
+                {!closeIcon && <div className="mt-3 flex shrink-0 justify-end gap-2">
                     {type === "question" && (
                         <button
                             onClick={onCancel}

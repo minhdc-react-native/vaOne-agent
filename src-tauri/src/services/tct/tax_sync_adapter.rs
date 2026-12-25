@@ -6,6 +6,7 @@ use vaone_tax_sync::worker::CaptchaSolver;
 
 use crate::commands::system::predict_captcha;
 use crate::services::progress_store::ProgressStore;
+use crate::services::{tray_status, web_sync};
 use crate::state::APP_HANDLE;
 use crate::utils::notification::{show, NotificationType};
 use tauri::Manager;
@@ -49,9 +50,13 @@ impl SyncObserver for ConsoleSyncObserver {
             );
         }
 
+        web_sync::notify_changed(&progress.tax_code);
+
         if let Some(app) = APP_HANDLE.get() {
             // Cập nhật trạng thái hiện tại.
-            app.state::<ProgressStore>().update(progress.clone());
+            if app.state::<ProgressStore>().update(progress.clone()) {
+                tray_status::refresh(app);
+            }
 
             // Gửi event realtime.
             if let Err(error) = app.emit("tax-sync-progress", &progress) {
@@ -61,6 +66,10 @@ impl SyncObserver for ConsoleSyncObserver {
     }
 
     fn on_notification(&self, tax_accounts: &Vec<TaxAccount>) {
+        if let Some(app) = APP_HANDLE.get() {
+            tray_status::refresh(app);
+        }
+
         let count = tax_accounts.len();
 
         if count == 0 {

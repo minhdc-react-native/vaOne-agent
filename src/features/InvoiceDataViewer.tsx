@@ -1,11 +1,13 @@
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
     Copy,
     Check,
     Braces,
     CodeXml,
-    File,
+    FileText,
+    TriangleAlert,
+    type LucideIcon,
 } from "lucide-react";
 // Dùng bản PrismLight và chỉ đăng ký JSON/XML. Bản `Prism` đầy đủ kéo ~300 ngôn ngữ (~580KB).
 // Import thẳng prism-light: import từ root package kéo theo toàn bộ ~300 ngôn ngữ
@@ -18,8 +20,13 @@ import { oneLight } from "react-syntax-highlighter/dist/esm/styles/prism";
 SyntaxHighlighter.registerLanguage("json", json);
 SyntaxHighlighter.registerLanguage("xml", markup);
 import { ISyncInvoice, syncInvoiceService } from "../service/syncInvoicesService";
-import { InvoicePreview } from "./InvoicePreview";
+import { InvoicePreview, type IInvoice } from "./InvoicePreview";
 import clsx from "clsx";
+import Button from "../components/Button";
+import StatusBadge from "../components/StatusBadge";
+import { formatDate } from "../api/services/tct.service";
+import { formatNumber } from "../lib/utils";
+import { mapInvoiceStatus, mapInvoiceStyle, mapInvoiceType, mapStatus, mapStatusLabel } from "./invoiceLabels";
 
 import { getInvoiceItemDecimals, parseInvoiceXml } from "./parseInvoiceXml";
 import { imageUrlToBase64 } from "../api/services/image.service";
@@ -29,6 +36,99 @@ import { IPdfProgress } from "../pages/PreviewReport";
 import { listen } from "@tauri-apps/api/event";
 
 type DataTab = "view" | "json" | "xml";
+
+const TABS: { id: DataTab; label: string; icon: LucideIcon }[] = [
+    { id: "view", label: "Hóa đơn", icon: FileText },
+    { id: "xml", label: "XML", icon: CodeXml },
+    { id: "json", label: "JSON", icon: Braces },
+];
+
+function Section({ title, children }: { title: string; children: ReactNode }) {
+    return (
+        <section className="space-y-1 px-3 py-2.5">
+            <h4 className="text-xs font-medium text-muted-foreground">{title}</h4>
+            {children}
+        </section>
+    );
+}
+
+function Row({ label, children }: { label: string; children: ReactNode }) {
+    return (
+        <div className="flex items-center justify-between gap-3">
+            <span className="shrink-0 text-muted-foreground">{label}</span>
+            <span className="min-w-0 truncate text-right font-medium tabular-nums">{children}</span>
+        </div>
+    );
+}
+
+function Party({ title, name, taxCode }: { title: string; name?: string; taxCode?: string }) {
+    return (
+        <Section title={title}>
+            <div className="line-clamp-3 font-semibold" title={name}>{name || "—"}</div>
+            {taxCode && <div className="text-muted-foreground tabular-nums">MST {taxCode}</div>}
+        </Section>
+    );
+}
+
+function Notice({ icon: Icon, title, text, action }: { icon: LucideIcon; title: string; text?: string | null; action?: ReactNode }) {
+    return (
+        <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
+            <Icon size={28} className="text-muted-foreground" />
+            <div className="font-semibold">{title}</div>
+            {text && <p className="max-w-100 break-words text-muted-foreground">{text}</p>}
+            {action}
+        </div>
+    );
+}
+
+/** Tóm tắt hóa đơn: số tiền, hai bên mua bán và trạng thái xử lý. */
+function InvoiceSummary({ invoice, detail }: { invoice: ISyncInvoice; detail: IInvoice | null }) {
+    // Chưa có XML thì lấy tên hai bên từ dữ liệu danh sách của cơ quan thuế.
+    const raw = useMemo(() => {
+        try {
+            return JSON.parse(invoice.invoice) ?? {};
+        } catch {
+            return {};
+        }
+    }, [invoice.invoice]);
+    const money = (value: number | null) => formatNumber(value, (invoice.tgia ?? 1) !== 1 ? 2 : 0) || "—";
+    const errors = [invoice.detail_error, invoice.upload_error].filter(Boolean);
+
+    return (
+        <aside className="w-60 shrink-0 divide-y divide-border overflow-y-auto border-r border-border">
+            <div className="space-y-1.5 px-3 py-2.5">
+                <div>
+                    <div className="text-xs text-muted-foreground">Tổng thanh toán</div>
+                    <div className="text-xl font-semibold tabular-nums">
+                        {money(invoice.tgtttbso)} <span className="text-sm font-medium text-muted-foreground">{invoice.dvtte}</span>
+                    </div>
+                </div>
+                <Row label="Tiền hàng">{money(invoice.tgtcthue)}</Row>
+                <Row label="Tiền thuế">{money(invoice.tgtthue)}</Row>
+            </div>
+
+            <Section title="Thông tin hóa đơn">
+                <Row label="Ngày lập">{formatDate(invoice.invoice_date)}</Row>
+                <Row label="Mẫu số">{invoice.khmshdon ?? "—"}</Row>
+                <Row label="Phân loại">{mapInvoiceType[invoice.invoice_type] ?? "—"}</Row>
+                {invoice.tthai != null && mapInvoiceStatus[invoice.tthai] && (
+                    <StatusBadge variant="text" type={mapInvoiceStyle[invoice.tthai]} label={mapInvoiceStatus[invoice.tthai]} />
+                )}
+            </Section>
+
+            <Party title="Người bán" name={detail?.seller.name || raw.nbten} taxCode={detail?.seller.taxCode || raw.nbmst} />
+            <Party title="Người mua" name={detail?.buyer.name || raw.nmten || raw.nmtnmua} taxCode={detail?.buyer.taxCode || raw.nmmst} />
+
+            <Section title="Xử lý">
+                <Row label="Dữ liệu"><StatusBadge type={mapStatus[invoice.detail_status]} label={mapStatusLabel[invoice.detail_status]} /></Row>
+                <Row label="Đồng bộ"><StatusBadge type={mapStatus[invoice.upload_status]} label={mapStatusLabel[invoice.upload_status]} /></Row>
+                {errors.map((error) => (
+                    <p key={error} className="rounded-md bg-warning-soft px-2 py-1.5 text-xs break-words text-warning">{error}</p>
+                ))}
+            </Section>
+        </aside>
+    );
+}
 
 interface IInvoiceDataViewer {
     invoice: ISyncInvoice;
@@ -41,7 +141,6 @@ export function InvoiceDataViewer({
 }: IInvoiceDataViewer) {
     const [activeTab, setActiveTab] = useState<DataTab>("view");
     const [copied, setCopied] = useState(false);
-    const [expanded, setExpanded] = useState(false);
 
     const jsonContent = useMemo(() => {
         if (invoice.invoice == null) return "";
@@ -69,10 +168,6 @@ export function InvoiceDataViewer({
         ? jsonContent
         : xmlContent;
 
-    const lineCount = content
-        ? content.split("\n").length
-        : 0;
-
     const handleCopy = async () => {
         try {
             const invoicePdfPreview = {
@@ -88,6 +183,7 @@ export function InvoiceDataViewer({
     };
 
     const hasContent = Boolean(content.trim());
+    const canCopy = activeTab === "view" ? invoicePdf !== null : hasContent;
 
     // const invoicePdf = useMemo(() => {
     //     const data = invoice?.xml_data ? parseInvoiceXml(invoice.xml_data) : null;
@@ -147,6 +243,17 @@ export function InvoiceDataViewer({
         total: 0
     });
 
+    const [failed, setFailed] = useState("");
+    const generate = async () => {
+        setFailed("");
+        try {
+            await handleGenerate();
+        } catch (error) {
+            console.error("Generate PDF failed:", error);
+            setFailed(String(error));
+        }
+    };
+
     useEffect(() => {
         let unlisten: (() => void) | undefined;
         let disposed = false;
@@ -161,7 +268,7 @@ export function InvoiceDataViewer({
                 return;
             }
             unlisten = fn;
-            await handleGenerate();
+            await generate();
         };
 
         setup();
@@ -173,140 +280,100 @@ export function InvoiceDataViewer({
     }, []);
 
     return (
-        <div
-            className={[
-                "invoice-wrapper flex flex-col overflow-hidden rounded-lg border border-gray-200 bg-white",
-                className,
-            ].filter(Boolean).join(" ")}
-        >
-            {/* Tabs */}
-            <div className="flex items-center border-b border-gray-200 px-3">
-                <button
-                    type="button"
-                    onClick={() => {
-                        setActiveTab("view");
-                        setCopied(false);
-                    }}
-                    className={[
-                        "flex items-center gap-2 border-b-2 px-4 py-3 text-sm font-medium transition-colors",
-                        activeTab === "view"
-                            ? "border-primary text-primary"
-                            : "border-transparent text-gray-500 hover:text-gray-800",
-                    ].join(" ")}
-                >
-                    <File size={16} />
-                    Hóa đơn mẫu
-                </button>
-                <button
-                    type="button"
-                    onClick={() => {
-                        setActiveTab("xml");
-                        setCopied(false);
-                    }}
-                    className={[
-                        "flex items-center gap-2 border-b-2 px-4 py-3 text-sm font-medium transition-colors",
-                        activeTab === "xml"
-                            ? "border-primary text-primary"
-                            : "border-transparent text-gray-500 hover:text-gray-800",
-                    ].join(" ")}
-                >
-                    <CodeXml size={16} />
-                    XML
-                </button>
-                <button
-                    type="button"
-                    onClick={() => {
-                        setActiveTab("json");
-                        setCopied(false);
-                    }}
-                    className={[
-                        "flex items-center gap-2 border-b-2 px-4 py-3 text-sm font-medium transition-colors",
-                        activeTab === "json"
-                            ? "border-primary text-primary"
-                            : "border-transparent text-gray-500 hover:text-gray-800",
-                    ].join(" ")}
-                >
-                    <Braces size={16} />
-                    JSON
-                </button>
-            </div>
+        <div className={clsx("flex h-screen min-h-0 shrink overflow-hidden rounded-lg border border-border bg-white", className)}>
+            <InvoiceSummary invoice={invoice} detail={invoicePdf} />
 
-            {/* Content */}
-            <div
-                className={[
-                    "invoice-scroll min-h-0 overflow-auto bg-gray-200",
-                    expanded ? "h-[calc(100vh-180px)]" : "h-125",
-                ].join(" ")}
-            >
-                {activeTab === "view" ? (
-                    invoice.xml_data ? (
-                        <InvoicePreview urlPdf={url.url} progress={progress} />
-                    ) : (
-                        <div className="flex h-full min-h-75 flex-col items-center justify-center gap-2 text-gray-900">
-                            <File size={32} />
-                            <span className="text-sm">Không có dữ liệu hóa đơn</span>
-                        </div>
-                    )
-                ) : hasContent ? (
-                    <SyntaxHighlighter
-                        language={activeTab === "json" ? "json" : "xml"}
-                        style={oneLight}
-                        showLineNumbers
-                        wrapLongLines={false}
-                        customStyle={{
-                            margin: 0,
-                            padding: "16px 0",
-                            background: "#e5e7eb",
-                            fontSize: "12px",
-                            lineHeight: "1.7",
-                            minHeight: "100%",
-                        }}
-                        lineNumberStyle={{
-                            minWidth: "48px",
-                            paddingRight: "16px",
-                            color: "#6b7280",
-                            textAlign: "right",
-                            userSelect: "none",
-                        }}
-                        codeTagProps={{
-                            style: {
-                                fontFamily: "'JetBrains Mono', 'Fira Code', monospace",
-                            },
-                        }}
-                    >
-                        {content}
-                    </SyntaxHighlighter>
-                ) : (
-                    <div className="flex h-full min-h-75 flex-col items-center justify-center gap-2 text-gray-900">
-                        {activeTab === "json" ? <Braces size={32} /> : <CodeXml size={32} />}
-                        <span className="text-sm">
-                            Không có dữ liệu {activeTab.toUpperCase()}
-                        </span>
+            <div className="flex min-w-0 flex-1 flex-col">
+                <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-2 py-1.5">
+                    <div className="flex gap-0.5 rounded-md bg-muted p-0.5" role="tablist">
+                        {TABS.map(({ id, label, icon: Icon }) => (
+                            <button
+                                key={id}
+                                type="button"
+                                role="tab"
+                                aria-selected={activeTab === id}
+                                onClick={() => {
+                                    setActiveTab(id);
+                                    setCopied(false);
+                                }}
+                                className={clsx(
+                                    "flex h-6 cursor-pointer items-center gap-1.5 rounded px-2.5 font-medium transition-colors",
+                                    "focus:outline-none focus-visible:ring-1 focus-visible:ring-gray-400",
+                                    activeTab === id ? "bg-white text-primary shadow-sm" : "text-muted-foreground hover:text-foreground",
+                                )}
+                            >
+                                <Icon size={14} />
+                                {label}
+                            </button>
+                        ))}
                     </div>
-                )}
-            </div>
-
-            {/* Footer */}
-            <div className="flex items-center justify-between border-t border-gray-200 bg-gray-50 px-4 py-2">
-                <div className="flex items-center gap-3 text-[11px] text-gray-500">
-                    <span>{lineCount} dòng</span>
-                    <span>UTF-8</span>
-                    <span>{activeTab.toUpperCase()}</span>
+                    <Button
+                        variant="ghost"
+                        className="border-border"
+                        disabled={!canCopy}
+                        icon={copied ? <Check size={14} className="text-success" /> : <Copy size={14} />}
+                        onClick={handleCopy}
+                    >
+                        {copied ? "Đã sao chép" : "Sao chép dữ liệu"}
+                    </Button>
                 </div>
 
-                <button
-                    type="button"
-                    onClick={handleCopy}
-                    disabled={!hasContent}
-                    className={clsx("flex items-center cursor-pointer gap-1.5 rounded-md border border-gray-200 px-2.5 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50")}
-                >
-                    {copied ? (
-                        <Check size={14} className="text-green-600" />
+                <div className="min-h-0 flex-1 overflow-auto bg-background">
+                    {/* Chỉ ẩn khi đổi tab để không phải tải lại file PDF */}
+                    <div className={clsx("h-full", activeTab !== "view" && "hidden")}>
+                        {!invoice.xml_data ? (
+                            <Notice
+                                icon={FileText}
+                                title="Chưa có bản xem hóa đơn"
+                                text="Hóa đơn này chưa có dữ liệu XML. Bạn vẫn xem được dữ liệu gốc ở mục JSON."
+                            />
+                        ) : !invoicePdf ? (
+                            <Notice icon={TriangleAlert} title="Không đọc được dữ liệu XML" text="Bạn vẫn xem được nội dung gốc ở mục XML." />
+                        ) : failed ? (
+                            <Notice
+                                icon={TriangleAlert}
+                                title="Không tạo được bản xem hóa đơn"
+                                text={failed}
+                                action={<Button variant="ghost" onClick={generate}>Thử lại</Button>}
+                            />
+                        ) : (
+                            <InvoicePreview urlPdf={url.url} progress={progress} />
+                        )}
+                    </div>
+
+                    {activeTab !== "view" && (hasContent ? (
+                        <SyntaxHighlighter
+                            language={activeTab}
+                            style={oneLight}
+                            showLineNumbers
+                            wrapLongLines={false}
+                            customStyle={{
+                                margin: 0,
+                                padding: "12px 0",
+                                background: "#ffffff",
+                                fontSize: "12px",
+                                lineHeight: "1.7",
+                                minHeight: "100%",
+                            }}
+                            lineNumberStyle={{
+                                minWidth: "48px",
+                                paddingRight: "16px",
+                                color: "#a1a1aa",
+                                textAlign: "right",
+                                userSelect: "none",
+                            }}
+                            codeTagProps={{
+                                style: {
+                                    fontFamily: "'JetBrains Mono', 'Fira Code', ui-monospace, Menlo, Consolas, monospace",
+                                },
+                            }}
+                        >
+                            {content}
+                        </SyntaxHighlighter>
                     ) : (
-                        <Copy size={14} />
-                    )}
-                    {copied ? "Đã copy" : "Sao chép dữ liệu"}
-                </button>
+                        <Notice icon={activeTab === "json" ? Braces : CodeXml} title={`Không có dữ liệu ${activeTab.toUpperCase()}`} />
+                    ))}
+                </div>
             </div>
         </div>
     );

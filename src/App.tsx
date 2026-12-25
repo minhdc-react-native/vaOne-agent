@@ -13,6 +13,8 @@ import { invoke } from "@tauri-apps/api/core";
 // (tách chunk riêng) để bundle khởi động nhỏ, React mount nhanh và
 // phát "main-ready" sớm hơn, nhờ đó splash đóng sớm hơn.
 const SettingsPage = lazy(() => import("./pages/Settings"));
+const Dashboard = lazy(() => import("./pages/Dashboard"));
+const WebApps = lazy(() => import("./pages/WebApps"));
 const LoginPage = lazy(() => import("./pages/LoginPage"));
 const QuitPage = lazy(() => import("./pages/QuitPage"));
 const ProgressTask = lazy(() => import("./pages/ProgressTask"));
@@ -126,10 +128,12 @@ function App() {
       <Suspense fallback={null}>
         <Routes>
           <Route path="/blank" element={<BlankPage />} />
+          <Route path="/dashboard" element={<Dashboard />} />
           <Route path="/report" element={<PreviewReport />} />
           <Route path="/settings" element={<SettingsPage />} />
           <Route path="/tax-config/:taxCode?" element={<TaxConfig />} />
-          <Route path="/history-invoice/:taxCode" element={<TaxInvoiceManager />} />
+          <Route path="/history-invoice/:taxCode?" element={<TaxInvoiceManager />} />
+          <Route path="/web-apps" element={<WebApps />} />
           <Route path="/login" element={<LoginPage />} />
           <Route path="/get-invoices" element={<GetInvoices />} />
           <Route path="/progress-task" element={<ProgressTask />} />

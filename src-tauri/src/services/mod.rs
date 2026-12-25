@@ -3,5 +3,8 @@ pub mod other_invoice;
 pub mod progress_store;
 pub mod tct;
 pub mod update;
+pub mod web_sync;
 pub mod worker_manage;
 pub mod ws;
+pub mod popup;
+pub mod tray_status;

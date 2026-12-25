@@ -5,7 +5,6 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use crate::progress_bar;
 use crate::services::local_server::types::SourceInvoice;
 use crate::services::update::update_progress;
 
@@ -142,7 +141,6 @@ pub async fn run_sync_flow_m_invoice(
         Ok(v) => v,
         Err(e) => {
             println!("ERROR: {}", e);
-            progress_bar(None, None);
             update_progress(None);
             crate::state::update_sync_emit(&tenant_id, |s| {
                 s.running = false;
@@ -154,7 +152,6 @@ pub async fn run_sync_flow_m_invoice(
     };
     let num_of_invoice: usize = invoices.len();
     let mut completed: usize = 0;
-    progress_bar(Some(completed), Some(num_of_invoice));
     let payload = json!({
         "total":Some(num_of_invoice)
     });
@@ -173,7 +170,6 @@ pub async fn run_sync_flow_m_invoice(
         {
             Ok(_) => {
                 completed += 1;
-                progress_bar(Some(completed), Some(num_of_invoice));
                 let payload = json!({
                     "completed":Some(completed),
                     "invoice":{
@@ -192,7 +188,6 @@ pub async fn run_sync_flow_m_invoice(
             Err(err) => {
                 eprintln!("Post invoice failed: {}", err);
                 completed += 1;
-                progress_bar(Some(completed), Some(num_of_invoice));
                 let payload = json!({
                     "completed":Some(completed),
                     "invoice":{
@@ -214,7 +209,6 @@ pub async fn run_sync_flow_m_invoice(
     }
 
     // 3. final state
-    progress_bar(None, None);
     update_progress(None);
     crate::state::update_sync_emit(&tenant_id, |s| {
         s.running = false;

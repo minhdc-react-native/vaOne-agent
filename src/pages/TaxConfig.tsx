@@ -55,7 +55,7 @@ export const TaxConfig = () => {
     const config: IWindowConfig = useMemo(() => { return { name: "taxConfig" } }, [])
 
     return (
-        <AppWindow title={"Quản lý kết nối, đồng bộ dữ liệu với tổng cục thuế"} icon="Unplug" config={config}
+        <AppWindow title={"Tài khoản thuế"} config={config}
             content={
                 <div className="mr-4 flex gap-2 items-center">
                     {isRunning && <div className="relative">
@@ -71,7 +71,7 @@ export const TaxConfig = () => {
                         <div className="flex gap-1 items-center">
                             <span className="text-sm font-medium">{"Dịch vụ đồng bộ"}</span>
                             <Tooltip title={isRunning ? "Bấm để dừng dịch vụ" : "Bấm để kích hoạt chạy dịch vụ"}><Button variant="ghost" iconOnly={true} className="border-transparent!" onClick={() => setWorkerRunning(!isRunning)}
-                                icon={isRunning ? <SquarePause className="text-purple-500" /> : <SquarePlay className="text-blue-500" />}
+                                icon={isRunning ? <SquarePause className="text-muted-foreground" /> : <SquarePlay className="text-success" />}
                             /></Tooltip>
                         </div>}
                 </div>

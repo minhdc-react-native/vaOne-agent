@@ -14,6 +14,7 @@ export type DialogPayload = {
     },
     content?: ReactNode,
     closeIcon?: boolean,
+    hideIcon?: boolean,
     size?: DialogSize
 };
 
@@ -68,6 +69,7 @@ export function GlobalDialog() {
             content={content}
             size={current.size}
             closeIcon={current.closeIcon}
+            hideIcon={current.hideIcon}
         />
     );
 }

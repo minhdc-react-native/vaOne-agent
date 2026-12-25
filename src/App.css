@@ -6,15 +6,15 @@
 
 :root {
   /* Brand */
-  --primary: #dc2626;
-  --primary-hover: #b91c1c;
+  --primary: #d71f2a;
+  --primary-hover: #b3161f;
   --primary-foreground: #ffffff;
 
   /* UI */
-  --background: #ffffff;
+  --background: #f4f4f5;
   --foreground: #18181b;
 
-  --border: #e5e7eb;
+  --border: #e4e4e7;
 
   --secondary: #f5f5f5;
   --secondary-hover: #ebebeb;
@@ -22,7 +22,41 @@
   --danger: #dc2626;
   --danger-hover: #b91c1c;
 
+  --success: #15803d;
+
   --radius: 8px;
+}
+
+/* Khai báo token để Tailwind sinh class (bg-muted, text-muted-foreground, ...).
+   Đỏ thương hiệu chỉ dùng cho nút chính và mục đang chọn; lỗi cần xử lý dùng warning. */
+@theme {
+  --color-background: #f4f4f5;
+  --color-foreground: #18181b;
+  --color-muted: #f0f0f2;
+  --color-muted-foreground: #63636d;
+  --color-border: #e4e4e7;
+  --color-primary: #d71f2a;
+  --color-primary-soft: #fdecec;
+  --color-success: #15803d;
+  --color-success-soft: #e6f6ec;
+  --color-info: #1f5fb8;
+  --color-info-soft: #e8f1fd;
+  --color-warning: #a04400;
+  --color-warning-soft: #fff1e3;
+  --color-chart-1: #2a78d6;
+  --color-chart-2: #1baf7a;
+
+  /* Thang chữ gọn cho cửa sổ nhỏ */
+  --text-xs: 11px;
+  --text-xs--line-height: 15px;
+  --text-sm: 12px;
+  --text-sm--line-height: 17px;
+  --text-base: 13px;
+  --text-base--line-height: 18px;
+  --text-lg: 16px;
+  --text-lg--line-height: 21px;
+  --text-xl: 20px;
+  --text-xl--line-height: 26px;
 }
 
 html,
@@ -38,6 +72,8 @@ body {
 
   /* background: var(--background); */
   color: var(--foreground);
+  font-size: 12px;
+  line-height: 17px;
 
   font-family:
     Inter,
@@ -54,7 +90,7 @@ body {
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
-  width: 24rem;
+  width: 20rem;
   max-width: calc(100vw - 2rem);
   pointer-events: none;
 }

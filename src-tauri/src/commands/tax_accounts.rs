@@ -9,7 +9,10 @@ use vaone_tax_sync::{
     secret_store::SecretStore,
 };
 
-use crate::{commands::system::{predict_captcha, run_blocking}, services::worker_manage::TaxSyncWorkerManager};
+use crate::{
+    commands::system::run_blocking,
+    services::{web_sync, worker_manage::TaxSyncWorkerManager},
+};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -37,8 +40,9 @@ pub async fn create_tax_account(
 ) -> std::result::Result<TaxAccount, String> {
     let db = db.inner().clone();
     let invoice_manager = invoice_manager.inner().clone();
+    let new_tax_code = input.tax_code.trim().to_string();
 
-    run_blocking(move || {
+    let result = run_blocking(move || {
         let tax_code = input.tax_code.trim().to_string();
 
         // Tạo database hóa đơn trước.
@@ -59,7 +63,9 @@ pub async fn create_tax_account(
             }
         }
     })
-    .await
+    .await;
+    web_sync::notify_changed(&new_tax_code);
+    result
 }
 
 #[tauri::command]
@@ -75,6 +81,7 @@ pub async fn update_tax_account(
     let account = db
         .update_tax_account(&tax_code, &input)
         .map_err(|e| e.to_string())?;
+    web_sync::notify_changed(&tax_code);
 
     if should_logout {
         app_logout(account.clone(), db.inner().clone()).await?;
@@ -90,6 +97,7 @@ pub async fn update_tax_account(
 #[tauri::command]
 pub async fn update_auto_sync(
     db: State<'_, Database>,
+    manager: State<'_, TaxSyncWorkerManager>,
     tax_code: String,
     enabled: bool,
     auto_sync: bool,
@@ -97,6 +105,11 @@ pub async fn update_auto_sync(
     let result = db
         .update_auto_sync(&tax_code, &enabled, &auto_sync)
         .map_err(|e| e.to_string())?;
+    web_sync::notify_changed(&tax_code);
+    if enabled && auto_sync {
+        // Vừa bật: đẩy ngay hóa đơn đang chờ, không đợi hóa đơn mới.
+        manager.notify_upload();
+    }
 
     let should_logout = !auto_sync || !enabled;
 
@@ -143,8 +156,9 @@ pub async fn delete_tax_account(
 ) -> Result<(), String> {
     let db = db.inner().clone();
     let invoice_manager = invoice_manager.inner().clone();
+    let deleted_tax_code = tax_code.clone();
 
-    run_blocking(move || {
+    let result = run_blocking(move || {
         // 1. Xóa tài khoản trong database chính.
         db.delete_tax_account(&tax_code)
             .map_err(|e| e.to_string())?;
@@ -160,12 +174,15 @@ pub async fn delete_tax_account(
 
         Ok(())
     })
-    .await
+    .await;
+    web_sync::notify_changed(&deleted_tax_code);
+    result
 }
 
 #[tauri::command]
 pub async fn check_tax_application_login(
     input: CheckTaxLoginInput,
+    manager: State<'_, TaxSyncWorkerManager>,
 ) -> Result<LoginResponse, String> {
     let store = SecretStore::new();
     let auth = TaxAuthService::new().map_err(|e| e.to_string())?;
@@ -180,15 +197,18 @@ pub async fn check_tax_application_login(
         })?,
     };
 
-    // 2. Đăng nhập cơ quan thuế, tự nhận diện captcha.
-    let token = auth
-        .login(account, &tax_password, |captcha_content| {
-            let content = captcha_content.to_string();
-
-            async move { predict_captcha(&content).map_err(TaxSyncError::Authentication) }
-        })
+    // 2. Đăng nhập cơ quan thuế qua hàng đợi chung, tự nhận diện captcha.
+    let token = manager
+        .check_tax_login(account, &tax_password)
         .await
-        .map_err(|e| format!("Đăng nhập cơ quan thuế thất bại: {e}"))?;
+        .map_err(|e| match e {
+            TaxSyncError::RateLimited {
+                retry_after_secs, ..
+            } => format!(
+                "Cơ quan thuế đang tạm chặn mã số thuế này. Vui lòng thử lại sau {retry_after_secs} giây."
+            ),
+            e => format!("Đăng nhập cơ quan thuế thất bại: {e}"),
+        })?;
 
     // 3. Chỉ kiểm tra đăng nhập ứng dụng khi bật auto_sync.
     if account.auto_sync {

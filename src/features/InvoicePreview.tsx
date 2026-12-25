@@ -70,19 +70,18 @@ export function InvoicePreview({
     progress
 }: InvoicePreviewProps) {
     return (
-        <div className="min-w-fit h-full">
-            {urlPdf ? <iframe
-                src={urlPdf}
-                className="w-full h-full"
-            /> : <div className="flex flex-1 items-center justify-center">
-                <div className="w-100  h-100 flex flex-col gap-2 justify-center">
+        <div className="h-full">
+            {urlPdf ? (
+                <iframe src={urlPdf} title="Hóa đơn" className="h-full w-full" />
+            ) : (
+                <div className="mx-auto flex h-full max-w-80 flex-col justify-center gap-2 px-4">
                     <Progress
                         message={progress.message}
                         value={progress.current}
                         total={progress.total}
                     />
                 </div>
-            </div>}
+            )}
         </div>
     );
 }

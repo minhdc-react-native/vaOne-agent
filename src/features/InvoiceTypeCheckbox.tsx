@@ -66,12 +66,12 @@ export default function InvoiceTypeCheckbox({
     };
 
     return (
-        <div className="flex flex-col gap-3 p-1">
-            <div className="text-xs font-medium border-b border-gray-300">
+        <div className="flex flex-col gap-1.5">
+            <div className="text-xs font-medium">
                 Loại hóa đơn đồng bộ
             </div>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="grid grid-cols-2 gap-1.5">
                 {INVOICE_TYPES.map((item) => (
                     <Checkbox
                         key={item.value}

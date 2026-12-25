@@ -10,31 +10,31 @@ import type {
     ISyncInvoiceFilters,
     ISyncConfig,
     ISyncInvoice,
+    InvoiceStatus,
 } from "../service/syncInvoicesService";
 import { useTaxAccounts } from "../hook/useTaxAccounts";
-import StatusBadge, { StatusType } from "../components/StatusBadge";
-import { useNavigate, useParams } from "react-router-dom";
+import StatusBadge from "../components/StatusBadge";
+import { useParams } from "react-router-dom";
 import AppWindow, { IWindowConfig } from "../components/AppWindow";
 import { ComboPopup } from "../components/Select/ComboPopup";
-import { DateInput } from "../components/Date/DateInput";
-import { formatNumber, getCurrentMonthDateRange } from "../lib/utils";
-import { Braces, Cable, ChevronLeft, ChevronRight, Clock, CodeXml, FileJson, List, Loader, MonitorDown, RefreshCcw, Search } from "lucide-react";
+import { InvoiceDateRange, isRangeReversed, type DateRange } from "./InvoiceDateRange";
+import { formatAgo, formatNumber, getCurrentMonthDateRange } from "../lib/utils";
+import { Braces, Cable, ChevronLeft, ChevronRight, CircleHelp, Clock, CodeXml, FileJson, List, Loader, MonitorDown, RefreshCcw, RotateCcw, Search, Trash2 } from "lucide-react";
 import Button from "../components/Button";
 import { formatDate } from "../api/services/tct.service";
 import { dialog } from "../service/dialog.service";
 import { Tabs } from "../components/Tabs";
-import Switch from "../components/Switch";
 import { showNotification } from "../lib/notification";
 import clsx from "clsx";
 import Input from "../components/Input";
-import { SyncDaysError } from "./SyncDaysErrorItem";
+import { SyncDaysErrorPopup } from "./SyncDaysErrorItem";
 import { MaybeTooltip } from "../components/Tooltip/MaybeTooltip";
 import { TaxAccountItem } from "./TaxAccountItem";
 import { ITaxAccount } from "../service/taxAccountService";
 import { Tooltip } from "../components/Tooltip/Tooltip";
-import { Line } from "../components/Line";
 import { emit } from "@tauri-apps/api/event";
 import { InvoiceDataViewer } from "./InvoiceDataViewer";
+import { mapInvoiceStatus, mapInvoiceStyle, mapInvoiceType, mapStatus, mapStatusLabel } from "./invoiceLabels";
 
 
 const PAGE_SIZE = 100;
@@ -45,53 +45,21 @@ const INVOICE_TYPES = [
     { id: 3, label: "Mua vào MTT" },
     { id: 4, label: "Bán ra MTT" },
 ];
-const mapInvoiceType: Record<number, string> = {
-    1: "Mua vào",
-    2: "Bán ra",
-    3: "Mua vào MTT",
-    4: "Bán ra MTT"
-}
 
-const mapInvoiceStatus: Record<number, string> = {
-    1: "Hóa đơn mới",
-    2: "Hóa đơn thay thế",
-    3: "Hóa đơn điều chỉnh",
-    4: "Hóa đơn đã bị thay thế",
-    5: "Hóa đơn đã bị điều chỉnh"
-}
-const mapInvoiceStyle: Record<number, StatusType> = {
-    1: "pending",
-    2: "warning",
-    3: "progress",
-    4: "draft",
-    5: "draft"
-}
 
-const mapStatus: Record<string, StatusType> = {
-    pending: "pending",
-    running: "continue",
-    completed: "success",
-    failed: "danger"
-}
-const DETAIL_STATUSES = [
+const DETAIL_STATUSES: { id: InvoiceStatus; label: string }[] = [
     { id: "pending", label: "Chờ lấy" },
     { id: "running", label: "Đang lấy" },
     { id: "completed", label: "Đã lấy" },
     { id: "failed", label: "Lỗi lấy" },
 ];
 
-const UPLOAD_STATUSES = [
+const UPLOAD_STATUSES: { id: InvoiceStatus; label: string }[] = [
     { id: "pending", label: "Chờ đồng bộ" },
     { id: "running", label: "Đang đồng bộ" },
     { id: "completed", label: "Đã đồng bộ" },
     { id: "failed", label: "Lỗi đồng bộ" },
 ];
-const mapStatusLabel: Record<string, string> = {
-    pending: "Chờ thực hiện",
-    running: "Đang thực hiện",
-    completed: "Hoàn thành",
-    failed: "Lỗi"
-}
 const dateMonth = getCurrentMonthDateRange();
 const initialFilters: ISyncInvoiceFilters = {
     tax_code: "",
@@ -99,7 +67,7 @@ const initialFilters: ISyncInvoiceFilters = {
     khhdon: undefined,
     shdon: undefined,
     invoice_type: undefined,
-    from_date: dateMonth.toDate,
+    from_date: dateMonth.fromDate,
     to_date: dateMonth.toDate,
     detail_status: undefined,
     upload_status: undefined,
@@ -113,21 +81,78 @@ const initialSync: ISyncConfig = {
     deleteData: false,
 };
 
-function StatCard({
-    label,
-    value,
-    classNumber
-}: {
-    label: string;
-    value: number;
-    classNumber?: string;
+function Stat({ label, value, alert }: { label: string; value: ReactNode; alert?: boolean }) {
+    return (
+        <div className="min-w-0 flex-1 px-3 py-1.5">
+            <div className="truncate text-xs text-muted-foreground">{label}</div>
+            <div className={clsx("truncate text-base font-semibold tabular-nums", alert && "text-warning")}>{value}</div>
+        </div>
+    );
+}
+
+function FilterField({ label, children }: { label: string; children: ReactNode }) {
+    return (
+        <div className="flex min-w-0 flex-col gap-1">
+            <span className="truncate text-xs text-muted-foreground">{label}</span>
+            {children}
+        </div>
+    );
+}
+
+function FilterSelect<T extends string | number>({ value, options, onChange }: {
+    value?: T;
+    options: { id: T; label: string }[];
+    onChange: (value?: T) => void;
 }) {
     return (
-        <div className="w-full rounded-xl border border-gray-200 bg-white py-1 px-2">
-            <div className="truncate text-sm text-gray-500">{label}</div>
-            <div className={clsx("mt-1 text-lg font-semibold tabular-nums text-right", classNumber)}>
-                {value.toLocaleString("vi-VN")}
-            </div>
+        <ComboPopup
+            value={options.find((option) => option.id === value)}
+            data={options}
+            className={clsx("h-7 w-full", value !== undefined && "border-primary/40! bg-primary-soft")}
+            onClear={() => onChange(undefined)}
+            onSelect={(option) => onChange(option.id)}
+            renderItem={(option) => (
+                <div className={clsx("truncate px-2", !option && "text-muted-foreground")}>{option?.label ?? "Tất cả"}</div>
+            )}
+        />
+    );
+}
+
+function SyncOption({ title, description, help, checked, disabled, danger, onChange }: {
+    title: string;
+    description: string;
+    help: ReactNode;
+    checked: boolean;
+    disabled?: boolean;
+    danger?: boolean;
+    onChange: (checked: boolean) => void;
+}) {
+    return (
+        <div
+            className={clsx(
+                "flex items-start gap-1 rounded-md border px-2.5 py-1.5 transition-colors",
+                disabled ? "border-border opacity-50"
+                    : !checked ? "border-border hover:bg-muted"
+                        : danger ? "border-warning/50 bg-warning-soft"
+                            : "border-success/40 bg-success-soft",
+            )}
+        >
+            <label className={clsx("flex min-w-0 flex-1 items-start gap-2", disabled ? "cursor-not-allowed" : "cursor-pointer")}>
+                <input
+                    type="checkbox"
+                    checked={checked}
+                    disabled={disabled}
+                    onChange={(e) => onChange(e.target.checked)}
+                    className={clsx("mt-0.5 size-3.5 shrink-0", danger ? "accent-(--color-warning)" : "accent-(--color-success)")}
+                />
+                <span className="min-w-0">
+                    <span className={clsx("block font-medium", danger && checked && "text-warning")}>{title}</span>
+                    <span className="block text-xs text-muted-foreground">{description}</span>
+                </span>
+            </label>
+            <Tooltip content={help}>
+                <CircleHelp size={14} className="cursor-help text-muted-foreground" />
+            </Tooltip>
         </div>
     );
 }
@@ -159,6 +184,11 @@ export function TaxInvoiceManager() {
             return matchesKeyword;
         });
     }, [accounts, search]);
+
+    // Mở từ thanh điều hướng thì chưa chọn mã số thuế: lấy tài khoản đầu tiên.
+    useEffect(() => {
+        if (!taxCodeSelect && accounts.length > 0) setTaxCodeSelect(accounts[0].tax_code);
+    }, [taxCodeSelect, accounts]);
 
     const account = useMemo(() => accounts.find(acc => acc.tax_code === taxCodeSelect), [taxCodeSelect, accounts]);
 
@@ -230,6 +260,31 @@ export function TaxInvoiceManager() {
         setPage(1);
     };
 
+    const dateRange: DateRange = { from: filters.from_date, to: filters.to_date };
+    const updateDateRange = ({ from, to }: DateRange) => {
+        setFilters((current) => ({ ...current, from_date: from, to_date: to }));
+        setPage(1);
+    };
+
+    // Số điều kiện đang lọc, không tính khoảng ngày
+    const activeFilterCount = [
+        filters.invoice_type,
+        filters.detail_status,
+        filters.upload_status,
+        filters.nbmst,
+        filters.khhdon,
+        filters.shdon,
+    ].filter((value) => value !== undefined).length;
+
+    const clearFilters = () => {
+        setFilters((current) => ({
+            ...initialFilters,
+            from_date: current.from_date,
+            to_date: current.to_date,
+        }));
+        setPage(1);
+    };
+
     const updateSyncConfig = <K extends keyof ISyncConfig>(
         key: K,
         value: ISyncConfig[K],
@@ -239,6 +294,15 @@ export function TaxInvoiceManager() {
             [key]: value,
         }));
     };
+
+    // Chỉ thực hiện những lựa chọn đang dùng được: tài khoản không tự đồng bộ thì khóa
+    // hai lựa chọn sau, và backend bỏ qua việc đẩy lại nếu đồng thời xóa dữ liệu.
+    const canSyncApp = !!account?.auto_sync;
+    const deleteData = canSyncApp && syncConfig.deleteData;
+    const appSync = canSyncApp && syncConfig.appSync && !deleteData;
+    const hasSyncAction = syncConfig.taxSync || appSync || deleteData;
+    const appName = account?.type_app || "ứng dụng";
+    const needAutoSync = "Tài khoản đang tắt tự đồng bộ";
 
     const onRefreshAll = async () => {
         void getStats();
@@ -257,11 +321,11 @@ export function TaxInvoiceManager() {
         if (filters.from_date > filters.to_date) {
             showNotification({
                 type: "warning",
-                message: `Đến ngày ${formatDate(filters.to_date)} phải nhỏ hơn từ ngày ${formatDate(filters.from_date)}!`
+                message: `Từ ngày ${formatDate(filters.from_date)} không được sau đến ngày ${formatDate(filters.to_date)}!`
             });
             return;
         };
-        if (!syncConfig.taxSync && (!account?.auto_sync || (!syncConfig.appSync && !syncConfig.deleteData))) {
+        if (!hasSyncAction) {
             showNotification({
                 type: "warning",
                 message: "Bạn phải chọn ít nhất 1 chức năng!"
@@ -280,7 +344,7 @@ export function TaxInvoiceManager() {
                 ),
             },
             {
-                enabled: account?.auto_sync && syncConfig.appSync,
+                enabled: appSync,
                 text: (
                     <>
                         Đồng bộ lại toàn bộ hóa đơn trong khoảng thời gian này sang ứng dụng{" "}
@@ -289,7 +353,7 @@ export function TaxInvoiceManager() {
                 ),
             },
             {
-                enabled: syncConfig.deleteData,
+                enabled: deleteData,
                 text: (
                     <>
                         <span className="font-bold text-red-700">Xóa dữ liệu</span> hóa đơn đã tải về trong khoảng thời gian này nhằm giảm dung lượng lưu trữ.
@@ -320,7 +384,9 @@ export function TaxInvoiceManager() {
         );
         if (!confirmed) return;
         resetSyncStatus({
-            ...syncConfig,
+            taxSync: syncConfig.taxSync,
+            appSync,
+            deleteData,
             taxCode: taxCodeSelect ?? "",
             fromDate: filters.from_date,
             toDate: filters.to_date,
@@ -342,24 +408,16 @@ export function TaxInvoiceManager() {
         dialog.open({
             type: "info",
             message: ``,
-            title: `Hóa đơn: ${invoice.shdon}`,
-            text: {
-                confirmText: "Thoát"
-            },
+            title: ["Hóa đơn", invoice.khhdon, invoice.shdon != null && `số ${invoice.shdon}`].filter(Boolean).join(" "),
             content: <InvoiceDataViewer invoice={invoice} />,
-            size: "4xl"
+            size: "5xl",
+            closeIcon: true,
+            hideIcon: true
         });
     }, [])
 
     const totalPages = invoicePage?.total_pages ?? 0;
     const invoiceItems = invoicePage?.items ?? [];
-
-    const [fullScreen, setFullScreen] = useState(false);
-    const navigate = useNavigate();
-
-    const onClose = useCallback(() => {
-        navigate(`/tax-config/${taxCodeSelect}`);
-    }, [taxCodeSelect])
 
     const handleSelect = useCallback((account: ITaxAccount) => {
         if (account.tax_code === taxCodeSelect) return;
@@ -378,7 +436,7 @@ export function TaxInvoiceManager() {
     const beforeClose = async () => {
         // await emit('modal_closed');
     }
-    const config: IWindowConfig = useMemo(() => { return { name: "historyInvoice", show: true, fullScreen } }, [fullScreen])
+    const config: IWindowConfig = useMemo(() => { return { name: "historyInvoice", show: true } }, [])
 
     const contentHelp = useMemo((): Record<'taxSync' | 'appSync' | 'deleteData', ReactNode> => {
         return {
@@ -436,15 +494,14 @@ export function TaxInvoiceManager() {
     return (
         <AppWindow
             config={config}
-            fullScreen={fullScreen}
-            setFullScreen={setFullScreen}
             content={
-                <div data-tauri-drag-region className="cursor-pointer flex-1 flex flex-wrap items-center justify-between gap-3">
+                <div data-tauri-drag-region className="flex min-w-0 flex-1 items-center gap-2">
                     <ComboPopup
                         value={filteredAccounts.find(i => i.tax_code === taxCodeSelect)}
                         data={filteredAccounts}
                         onSelect={(item) => {
-                            setTaxCodeSelect(item.tax_code)
+                            setTaxCodeSelect(item.tax_code);
+                            setPage(1);
                         }}
                         addToolbar={
                             <div className="w-full flex gap-2 items-center">
@@ -462,72 +519,35 @@ export function TaxInvoiceManager() {
                         renderDisplay={(item) => <Tooltip title="Danh sách tài khoản"><Button iconOnly={true} variant="ghost" icon={<List size={15} />} /></Tooltip>}
                         renderItem={(account, _isSelected, index) => <TaxAccountItem index={index} account={account} handleSelect={handleSelect} />}
                     />
-                    <div data-tauri-drag-region className="flex-1 mt-1 text-sm font-semibold">
-                        <span data-tauri-drag-region className="text-red-600">{taxCodeSelect}</span>
-                        {" - "}{account?.note}
+                    <div data-tauri-drag-region className="min-w-0 flex-1 truncate text-sm font-semibold">
+                        <span data-tauri-drag-region className="text-primary">{taxCodeSelect}</span>
+                        {account?.note && ` · ${account.note}`}
                     </div>
 
                     <Button
                         variant="ghost"
                         className="h-6"
-                        icon={<RefreshCcw size={18} className="text-gray-500" />}
+                        icon={<RefreshCcw size={13} />}
                         onClick={() => onRefreshAll()}
                         disabled={statsLoading || invoicesLoading}
                     >
-                        Làm mới dữ liệu
+                        Làm mới
                     </Button>
                 </div>
             }
-            callBack={{ beforeClose, onClose }}
+            callBack={{ beforeClose }}
         >
-            <div className="flex h-full min-h-0 w-full min-w-0 flex-col gap-4 text-sm text-gray-800 p-2 bg-gray-100">
-                <div className="flex gap-1">
-                    <div className="flex flex-col gap-1 w-70 shrink-0">
-                        <div className="flex gap-1 h-14 rounded-xl border border-gray-200 bg-white px-3 py-2">
-                            <Clock className="h-10 w-10 shrink-0 text-gray-400" />
-                            <div className="flex-1 space-y-1 text-xs">
-                                <div className="text-sm flex gap-1 justify-between text-gray-500">
-                                    <span>Ngày bắt đầu: </span>
-                                    <span className="text-gray-800">{formatDate(account?.start_date)}</span>
-                                </div>
-                                <Line />
-                                <div className="w-full flex gap-1 justify-between">
-                                    <Cable size={15} className="text-red-700" />
-                                    <span className="font-bold text-gray-800">
-                                        {account?.updated_at
-                                            ? formatDate(account.updated_at, true)
-                                            : "Chưa đồng bộ"}
-                                    </span>
-                                </div>
-                            </div>
-                        </div>
-                        <div className="grid grid-cols-2 gap-1 flex-1">
-                            <StatCard
-                                label="Tổng hóa đơn"
-                                value={stats?.total ?? 0}
-                                classNumber="text-green-600"
-                            />
-
-                            <StatCard
-                                label="Chờ lấy chi tiết"
-                                value={statCounts.pending}
-                                classNumber="text-blue-600"
-                            />
-
-                            <StatCard
-                                label="Lỗi lấy chi tiết"
-                                value={statCounts.detailFailed}
-                                classNumber="text-orange-600"
-                            />
-
-                            <StatCard
-                                label="Lỗi upload"
-                                value={statCounts.uploadFailed}
-                                classNumber="text-orange-600"
-                            />
-                        </div>
+            <div className="flex h-full min-h-0 w-full min-w-0 flex-col gap-2 text-sm text-foreground p-2 bg-background">
+                <div className="flex shrink-0 flex-col gap-2">
+                    <div className="flex divide-x divide-border rounded-lg border border-border bg-white">
+                        <Stat label="Tổng hóa đơn" value={formatNumber(stats?.total ?? 0)} />
+                        <Stat label="Chờ lấy chi tiết" value={formatNumber(statCounts.pending)} />
+                        <Stat label="Lỗi lấy chi tiết" value={formatNumber(statCounts.detailFailed)} alert={statCounts.detailFailed > 0} />
+                        <Stat label="Lỗi đẩy dữ liệu" value={formatNumber(statCounts.uploadFailed)} alert={statCounts.uploadFailed > 0} />
+                        <Stat label="Đồng bộ từ ngày" value={formatDate(account?.start_date) || "–"} />
+                        <Stat label="Quét gần nhất" value={account?.updated_at ? formatAgo(account.updated_at) : "Chưa quét"} />
                     </div>
-                    <section className="flex-1 rounded border border-gray-200 bg-white p-3 space-y-1">
+                    <section className="rounded-lg border border-border bg-white px-2 pb-2">
                         <Tabs variant="line" defaultActiveTab={tab} onChange={(idx) => setTab(idx)}>
                             <Tabs.Header>
                                 <Tabs.Tab index={0} labelClassActive="font-semibold">{"Bộ lọc hóa đơn"}</Tabs.Tab>
@@ -536,220 +556,113 @@ export function TaxInvoiceManager() {
                                 </Tabs.Tab>
                             </Tabs.Header>
                             <Tabs.Content className="border-0">
-                                <Tabs.Panel index={0} className="border border-gray-300 rounded-md">
-                                    {/* Filters */}
-                                    <div className="flex-1 bg-white p-3 space-y-1 h-28 w-100">
-                                        <div className="flex gap-1 flex-1">
-                                            <div className="flex-1 flex gap-1 items-center">
-                                                <span className="w-12 shrink-0">Loại</span>
-                                                <ComboPopup
-                                                    value={INVOICE_TYPES.find(i => i.id === filters.invoice_type)}
-                                                    data={INVOICE_TYPES}
-                                                    className="w-45 shrink-0 h-7"
-                                                    onClear={() => {
-                                                        updateFilter(
-                                                            "invoice_type",
-                                                            undefined,
-                                                        );
-                                                    }}
-                                                    onSelect={(item: any) => {
-                                                        updateFilter(
-                                                            "invoice_type",
-                                                            item.id,
-                                                        )
-                                                    }}
-                                                    renderItem={(item) => <div key={item?.id} className="text-sm px-2 w-40 shrink-0">{item?.label}</div>}
+                                <Tabs.Panel index={0} className="border-0 px-1! pt-2!">
+                                    <div className="space-y-2">
+                                        <InvoiceDateRange
+                                            value={dateRange}
+                                            onChange={updateDateRange}
+                                            action={activeFilterCount > 0 && (
+                                                <Button variant="ghost" icon={<RotateCcw size={13} />} onClick={clearFilters}>
+                                                    Xóa lọc ({activeFilterCount})
+                                                </Button>
+                                            )}
+                                        />
+                                        <div className="grid grid-cols-6 gap-2">
+                                            <FilterField label="Loại hóa đơn">
+                                                <FilterSelect
+                                                    value={filters.invoice_type}
+                                                    options={INVOICE_TYPES}
+                                                    onChange={(value) => updateFilter("invoice_type", value)}
                                                 />
-                                            </div>
-                                            <div className="w-57.5 shrink-0">
-                                                <DateInput
-                                                    label="Từ ngày"
-                                                    labelWidth={100}
-                                                    labelPosition="left"
-                                                    value={filters.from_date ?? ""}
-                                                    onChange={(value) =>
-                                                        updateFilter(
-                                                            "from_date",
-                                                            value || undefined,
-                                                        )
-                                                    }
+                                            </FilterField>
+                                            <FilterField label="Dữ liệu">
+                                                <FilterSelect
+                                                    value={filters.detail_status}
+                                                    options={DETAIL_STATUSES}
+                                                    onChange={(value) => updateFilter("detail_status", value)}
                                                 />
-                                            </div>
-                                            <div className="w-55 shrink-0">
-                                                <DateInput
-                                                    label="Đến ngày"
-                                                    labelWidth={130}
-                                                    labelPosition="left"
-                                                    value={filters.to_date ?? ""}
-                                                    onChange={(value) =>
-                                                        updateFilter(
-                                                            "to_date",
-                                                            value || undefined,
-                                                        )
-                                                    }
+                                            </FilterField>
+                                            <FilterField label="Đồng bộ">
+                                                <FilterSelect
+                                                    value={filters.upload_status}
+                                                    options={UPLOAD_STATUSES}
+                                                    onChange={(value) => updateFilter("upload_status", value)}
                                                 />
-                                            </div>
-                                        </div>
-                                        <div className="flex gap-1">
-                                            <div className="flex-1 flex gap-1 items-center">
-                                                <span className="w-12 shrink-0">Dữ liệu</span>
-                                                <ComboPopup
-                                                    value={DETAIL_STATUSES.find(i => i.id === filters.detail_status)}
-                                                    data={DETAIL_STATUSES}
-                                                    className="w-45 shrink-0 h-7"
-                                                    onClear={() => {
-                                                        updateFilter(
-                                                            "detail_status",
-                                                            undefined,
-                                                        );
-                                                    }}
-                                                    onSelect={(item: any) => {
-                                                        updateFilter(
-                                                            "detail_status",
-                                                            item.id,
-                                                        )
-                                                    }}
-                                                    renderItem={(item) => <div key={item?.id} className="text-sm px-2 w-40 shrink-0">{item?.label}</div>}
-                                                />
-                                            </div>
-
-                                            <div className="flex-2 flex gap-1 items-center">
-                                                <span className="w-17.5 shrink-0">Đồng bộ</span>
-                                                <ComboPopup
-                                                    value={UPLOAD_STATUSES.find(i => i.id === filters.upload_status)}
-                                                    data={UPLOAD_STATUSES}
-                                                    className="w-39 shrink-0 h-7"
-                                                    onClear={() => {
-                                                        updateFilter(
-                                                            "upload_status",
-                                                            undefined,
-                                                        );
-                                                    }}
-                                                    onSelect={(item: any) => {
-                                                        updateFilter(
-                                                            "upload_status",
-                                                            item.id,
-                                                        )
-                                                    }}
-                                                    renderItem={(item) => <div key={item?.id} className="text-sm px-2 w-40 shrink-0">{item?.label}</div>}
-                                                />
-                                            </div>
-                                        </div>
-                                        <div className="flex gap-1 flex-1">
-                                            <div className="flex-1 w-58 shrink-0">
+                                            </FilterField>
+                                            <FilterField label="MST bán/mua">
                                                 <Input
-                                                    label="MST"
-                                                    autoFocus
-                                                    labelPosition="left"
-                                                    labelWidth={53}
+                                                    aria-label="MST bán/mua"
+                                                    placeholder="Nhập đủ MST"
+                                                    classInput="px-2"
                                                     value={filters.nbmst ?? ""}
-                                                    onChange={(e) =>
-                                                        updateFilter(
-                                                            "nbmst",
-                                                            e.target.value || undefined,
-                                                        )
-                                                    }
+                                                    onChange={(e) => updateFilter("nbmst", e.target.value || undefined)}
                                                 />
-                                            </div>
-                                            <div className="w-57.5 shrink-0">
+                                            </FilterField>
+                                            <FilterField label="Ký hiệu">
                                                 <Input
-                                                    label="Ký hiệu"
-                                                    labelPosition="left"
-                                                    labelWidth={98}
+                                                    aria-label="Ký hiệu"
+                                                    placeholder="Nhập đủ ký hiệu"
+                                                    classInput="px-2"
                                                     value={filters.khhdon ?? ""}
-                                                    onChange={(e) =>
-                                                        updateFilter(
-                                                            "khhdon",
-                                                            e.target.value || undefined,
-                                                        )
-                                                    }
+                                                    onChange={(e) => updateFilter("khhdon", e.target.value || undefined)}
                                                 />
-                                            </div>
-                                            <div className="w-55 shrink-0">
+                                            </FilterField>
+                                            <FilterField label="Số hóa đơn">
                                                 <Input
-                                                    label="Số hóa đơn"
-                                                    type="number"
-                                                    labelPosition="left"
-                                                    className="text-right"
+                                                    aria-label="Số hóa đơn"
+                                                    inputMode="numeric"
+                                                    placeholder="Nhập đủ số"
+                                                    classInput="px-2"
                                                     value={filters.shdon ?? ""}
-                                                    onChange={(e) =>
-                                                        updateFilter(
-                                                            "shdon",
-                                                            Number(e.target.value) || undefined,
-                                                        )
-                                                    }
+                                                    onChange={(e) => updateFilter("shdon", Number(e.target.value.replace(/\D/g, "")) || undefined)}
                                                 />
-                                            </div>
+                                            </FilterField>
                                         </div>
                                     </div>
                                 </Tabs.Panel>
-                                <Tabs.Panel index={1} className="border border-gray-300 rounded-md">
-                                    <div className="flex gap-2 h-full">
-                                        <div className="flex-1 bg-white p-3 space-y-2 h-28 w-100">
-                                            <div className="flex gap-1 flex-1">
-                                                <div className="flex-1 w-50">
-                                                    <DateInput
-                                                        label="Từ ngày"
-                                                        labelPosition="left"
-                                                        required
-                                                        value={filters.from_date ?? ""}
-                                                        onChange={(value) =>
-                                                            updateFilter(
-                                                                "from_date",
-                                                                value || undefined,
-                                                            )
-                                                        }
-                                                    />
-                                                </div>
-                                                <div className="w-50">
-                                                    <DateInput
-                                                        label="Đến ngày"
-                                                        labelPosition="left"
-                                                        required
-                                                        value={filters.to_date ?? ""}
-                                                        onChange={(value) =>
-                                                            updateFilter(
-                                                                "to_date",
-                                                                value || undefined,
-                                                            )
-                                                        }
-                                                    />
-                                                </div>
-                                                <div className="flex-1" />
-                                            </div>
-                                            <div className="flex gap-4 items-center">
-                                                <div className="flex flex-col gap-1">
-                                                    <Switch
-                                                        label="Lấy lại dữ liệu thiếu từ cơ quan thuế"
-                                                        contentHelp={contentHelp.taxSync}
-                                                        checked={syncConfig.taxSync}
-                                                        onChange={(value) =>
-                                                            updateSyncConfig("taxSync", value)
-                                                        }
-                                                    />
-                                                    {account?.auto_sync && <Switch
-                                                        label="Đồng bộ lại dữ liệu sang ứng dụng"
-                                                        contentHelp={contentHelp.appSync}
-                                                        checked={syncConfig.appSync}
-                                                        onChange={(value) =>
-                                                            updateSyncConfig("appSync", value)
-                                                        }
-                                                    />}
-                                                    {account?.auto_sync && <Switch
-                                                        label="Xóa dữ liệu hóa đơn lưu trữ"
-                                                        contentHelp={contentHelp.deleteData}
-                                                        checked={syncConfig.deleteData}
-                                                        onChange={(value) =>
-                                                            updateSyncConfig("deleteData", value)
-                                                        }
-                                                    />}
-                                                </div>
-                                            </div>
-                                        </div>
-                                        <div className="h-full p-4">
-                                            <Button className="h-full" onClick={handleReset} icon={isPending ? <Loader className="animate-spin" /> : <MonitorDown className="text-gray-500" />} variant="ghost">
-                                                Đồng bộ lại
-                                            </Button>
+                                <Tabs.Panel index={1} className="border-0 px-1! pt-2!">
+                                    <div className="space-y-2">
+                                        <InvoiceDateRange
+                                            value={dateRange}
+                                            onChange={updateDateRange}
+                                            action={
+                                                <Button
+                                                    onClick={handleReset}
+                                                    loading={isPending}
+                                                    disabled={!hasSyncAction || !filters.from_date || !filters.to_date || isRangeReversed(dateRange)}
+                                                    icon={deleteData && !syncConfig.taxSync ? <Trash2 size={14} /> : <MonitorDown size={14} />}
+                                                >
+                                                    {deleteData && !syncConfig.taxSync ? "Xóa dữ liệu" : "Đồng bộ lại"}
+                                                </Button>
+                                            }
+                                        />
+                                        <div className="grid grid-cols-3 gap-2">
+                                            <SyncOption
+                                                title="Lấy lại từ cơ quan thuế"
+                                                description="Quét lại để bổ sung dữ liệu còn thiếu"
+                                                help={contentHelp.taxSync}
+                                                checked={syncConfig.taxSync}
+                                                onChange={(value) => updateSyncConfig("taxSync", value)}
+                                            />
+                                            <SyncOption
+                                                title={`Đẩy lại sang ${appName}`}
+                                                description={!canSyncApp ? needAutoSync
+                                                    : deleteData ? "Không dùng cùng xóa dữ liệu"
+                                                        : "Dùng dữ liệu đã lưu trên máy"}
+                                                help={contentHelp.appSync}
+                                                checked={appSync}
+                                                disabled={!canSyncApp || deleteData}
+                                                onChange={(value) => updateSyncConfig("appSync", value)}
+                                            />
+                                            <SyncOption
+                                                danger
+                                                title="Xóa dữ liệu đã lưu"
+                                                description={canSyncApp ? "Giảm dung lượng lưu trên máy" : needAutoSync}
+                                                help={contentHelp.deleteData}
+                                                checked={deleteData}
+                                                disabled={!canSyncApp}
+                                                onChange={(value) => updateSyncConfig("deleteData", value)}
+                                            />
                                         </div>
                                     </div>
                                 </Tabs.Panel>
@@ -758,17 +671,13 @@ export function TaxInvoiceManager() {
                     </section>
                 </div>
                 {/* Main content: 1/3 sync days + 2/3 invoices */}
-                <div className="flex-1 grid min-h-0 grid-cols-1 gap-4">
-                    <section className="min-w-0 min-h-0 flex flex-col overflow-hidden rounded border border-gray-200 bg-white xl:col-span-2">
+                <div className="flex-1 grid min-h-0 grid-cols-1">
+                    <section className="min-w-0 min-h-0 flex flex-col overflow-hidden rounded-lg border border-border bg-white">
                         {/* Header: giữ nguyên chiều cao */}
-                        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-gray-200 px-3 py-3">
+                        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-1.5">
                             <h3 className="flex-1 font-semibold">Danh sách hóa đơn</h3>
                             <div className="flex gap-1 items-center">
-                                <ComboPopup
-                                    data={syncDays}
-                                    renderDisplay={(item) => <div className="px-2">{`Lỗi đồng bộ theo ngày:`}<span className="ml-2 text-sm font-semibold text-red-500">{syncDays.length}</span></div>}
-                                    renderItem={(item) => <SyncDaysError key={item?.id} item={item} />}
-                                />
+                                <SyncDaysErrorPopup days={syncDays} loading={syncDaysLoading} />
                             </div>
                             <span className="inline-flex items-center gap-1.5 rounded-full border border-blue-100 bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700">
                                 <span className="text-sm font-bold tabular-nums">
@@ -844,12 +753,9 @@ export function TaxInvoiceManager() {
                                     <tbody>
                                         {invoiceItems.length === 0 ? (
                                             <tr>
-                                                <td colSpan={14} className="py-10 text-center">
+                                                <td colSpan={15} className="py-10 text-center">
                                                     <div className="flex flex-col items-center justify-center gap-2 text-gray-400">
-                                                        <i className="ki-duotone ki-file-deleted text-3xl">
-                                                            <span className="path1" />
-                                                            <span className="path2" />
-                                                        </i>
+                                                        <FileJson size={22} />
                                                         <span className="text-sm font-medium">
                                                             Không có dữ liệu hóa đơn
                                                         </span>
@@ -862,7 +768,7 @@ export function TaxInvoiceManager() {
                                         ) : (invoiceItems.map((invoice, index) => (
                                             <tr
                                                 key={`${invoice.tax_code}-${invoice.invoice_type}-${invoice.invoice_key}`}
-                                                className="border-t border-gray-100 hover:bg-gray-50 font-xs"
+                                                className="border-t border-gray-100 hover:bg-gray-50"
                                             >
                                                 <td className="whitespace-nowrap px-2 py-1">
                                                     {index + 1 + (PAGE_SIZE * (page - 1))}
@@ -945,7 +851,7 @@ export function TaxInvoiceManager() {
                         </div>
 
                         {/* Pagination */}
-                        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-gray-200 px-3 py-3">
+                        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border px-3 py-1">
                             <span className="text-xs text-gray-500">
                                 Trang {invoicePage?.page ?? page}
                                 {totalPages > 0 ? ` / ${totalPages}` : ""}

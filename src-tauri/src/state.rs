@@ -17,9 +17,8 @@ pub static APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
 // ==========================
 pub static APP_STATE: OnceLock<Mutex<AppState>> = OnceLock::new();
 
-pub static ONLINE_MENU: OnceLock<MenuItem<Wry>> = OnceLock::new();
-
-pub static SYNC_MENU: OnceLock<MenuItem<Wry>> = OnceLock::new();
+/// Dòng menu khay đếm số web app đang kết nối.
+pub static WEB_APPS_MENU: OnceLock<MenuItem<Wry>> = OnceLock::new();
 
 static COOKIE_JAR: OnceLock<Arc<Jar>> = OnceLock::new();
 static HTTP_CLIENT: OnceLock<Client> = OnceLock::new();

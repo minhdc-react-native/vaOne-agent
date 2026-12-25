@@ -12,6 +12,8 @@ const parser = new XMLParser({
     attributeNamePrefix: "@_",
     parseTagValue: true,
     parseAttributeValue: true,
+    // Giữ số 0 đầu của mã số thuế, số điện thoại...
+    numberParseOptions: { leadingZeros: false, hex: false },
     trimValues: true,
     isArray: (_name, jpath) =>
         typeof jpath === "string" &&

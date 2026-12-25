@@ -114,31 +114,14 @@ impl TaxClient {
 
                 let status = response.status();
 
-                if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-                    let retry_after_secs = response
-                        .headers()
-                        .get(reqwest::header::RETRY_AFTER)
-                        .and_then(|v| v.to_str().ok())
-                        .and_then(|v| v.parse::<u64>().ok())
-                        .unwrap_or(180)
-                        .max(180);
-
-                    let wait = TokioDuration::from_secs(retry_after_secs);
-
-                    queue_for_429
-                        .set_tax_code_cooldown(&tax_code.clone(), wait)
-                        .await;
-
-                    return Err(TaxSyncError::RateLimited {
-                        tax_code,
-                        retry_after_secs,
-                    }
-                    .into());
-                }
+                queue_for_429
+                    .check_rate_limit(&tax_code, status, response.headers())
+                    .await?;
 
                 if !status.is_success() {
                     anyhow::bail!("Tax API returned HTTP {}", status);
                 }
+                queue_for_429.reset_blocks(&tax_code);
 
                 let bytes = response.bytes().await?.to_vec();
                 Ok(bytes)
@@ -177,31 +160,14 @@ impl TaxClient {
                 let response = request.send().await?;
                 let status = response.status();
 
-                if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-                    let retry_after_secs = response
-                        .headers()
-                        .get(reqwest::header::RETRY_AFTER)
-                        .and_then(|v| v.to_str().ok())
-                        .and_then(|v| v.parse::<u64>().ok())
-                        .unwrap_or(180)
-                        .max(180);
-
-                    let wait = TokioDuration::from_secs(retry_after_secs);
-
-                    queue_for_429
-                        .set_tax_code_cooldown(&tax_code.clone(), wait)
-                        .await;
-
-                    return Err(TaxSyncError::RateLimited {
-                        tax_code,
-                        retry_after_secs,
-                    }
-                    .into());
-                }
+                queue_for_429
+                    .check_rate_limit(&tax_code, status, response.headers())
+                    .await?;
 
                 if !status.is_success() {
                     anyhow::bail!("Tax API returned HTTP {}", status);
                 }
+                queue_for_429.reset_blocks(&tax_code);
 
                 response
                     .json::<Value>()
@@ -283,7 +249,6 @@ impl TaxClient {
                 current_from: from.clone(),
                 current_to: to.clone(),
                 page,
-                message: format!("Bắt đầu tải hóa đơn ngày {}", current.format("%d/%m/%Y"),),
             });
 
             loop {
@@ -301,15 +266,16 @@ impl TaxClient {
                     current_from: from.clone(),
                     current_to: to.clone(),
                     page,
-                    message: format!(
-                        "Đang tải trang {} ngày {}",
-                        page,
-                        current.format("%d/%m/%Y"),
-                    ),
                 });
 
                 let captcha = if invoice_type == 3 || invoice_type == 4 {
-                    let captcha = get_captcha(&self.http).await?;
+                    let captcha = get_captcha(
+                        &self.http,
+                        &self.request_queue,
+                        &self.tax_code,
+                        &self.cancel,
+                    )
+                    .await?;
 
                     // Giải captcha bằng hàm do ứng dụng cung cấp.
                     let captcha_value = solve_captcha(&captcha.cvalue).await?;
@@ -372,11 +338,6 @@ impl TaxClient {
                 }
 
                 // Nhận dữ liệu hóa đơn của trang hiện tại.
-                let page_count = response["datas"]
-                    .as_array()
-                    .map(|items| items.len())
-                    .unwrap_or(0);
-
                 if let Some(items) = response["datas"].as_array() {
                     // eprintln!("invoices: {:?}", items);
                     result.extend(items.iter().cloned());
@@ -405,12 +366,6 @@ impl TaxClient {
                     current_from: from.clone(),
                     current_to: to.clone(),
                     page,
-                    message: format!(
-                        "Đã tải trang {} ngày {}. Nhận thêm {} hóa đơn",
-                        page,
-                        current.format("%d/%m/%Y"),
-                        page_count,
-                    ),
                 });
 
                 // Kiểm tra cursor phân trang.
@@ -432,11 +387,6 @@ impl TaxClient {
                 current_from: from.clone(),
                 current_to: to.clone(),
                 page,
-                message: format!(
-                    "Đã tải xong ngày {}. Tổng cộng {} hóa đơn",
-                    current.format("%d/%m/%Y"),
-                    result.len(),
-                ),
             });
 
             current = first_next_month;

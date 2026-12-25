@@ -39,7 +39,7 @@ const Switch = forwardRef<HTMLButtonElement, SwitchProps>(
                     <div className="flex flex-1 flex-col">
                         {label && (
                             <span className={clsx("text-sm font-medium flex gap-2", labelClass)}>
-                                {label} {contentHelp && <Tooltip content={contentHelp}><span className="text-blue cursor-pointer font-semibold">?</span></Tooltip>}
+                                {label} {contentHelp && <Tooltip content={contentHelp}><span className="text-info cursor-pointer font-semibold">?</span></Tooltip>}
                             </span>
                         )}
 
@@ -59,21 +59,23 @@ const Switch = forwardRef<HTMLButtonElement, SwitchProps>(
                     disabled={disabled}
                     onClick={() => onChange(!checked)}
                     className={cn(
-                        "relative inline-flex h-3 w-7 shrink-0 rounded-full",
+                        "relative inline-flex h-[11px] w-[19px] shrink-0 rounded-full",
+                        // Vùng bấm cao hơn phần nhìn thấy 2px mỗi phía
+                        "before:absolute before:-inset-y-0.5 before:inset-x-0 before:content-['']",
                         "transition-colors duration-200",
-                        "focus:outline-none focus:ring-2 focus:ring-(--primary) focus:ring-offset-2",
+                        "focus:outline-none focus-visible:ring-2 focus-visible:ring-success/40",
                         disabled ? "cursor-not-allowed opacity-50" : "hover:cursor-pointer",
                         checked
-                            ? "bg-(--primary)"
+                            ? "bg-success"
                             : "bg-gray-300"
                     )}
                 >
                     <span
                         className={cn(
                             "absolute top-0.5 left-0.5",
-                            "h-2 w-2 rounded-full bg-white shadow",
+                            "h-[7px] w-[7px] rounded-full bg-white shadow",
                             "transition-transform duration-200",
-                            checked && "translate-x-4"
+                            checked && "translate-x-[8px]"
                         )}
                     />
                 </button>

@@ -2,10 +2,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { showNotification } from "../lib/notification";
+import { useTauriEvent } from "./useTauriEvent";
 
 export function usePauseTaxSyncWorker() {
     const [isRunning, setIsRunning] = useState(false);
     const [loading, setLoading] = useState(true);
+    // Dịch vụ có thể được bật/tắt từ cửa sổ khác (popup).
+    useTauriEvent<boolean>("worker-status", setIsRunning);
     const checkWorkerStatus = async () => {
         const running = await invoke<boolean>(
             "is_tax_sync_worker_running",

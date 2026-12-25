@@ -33,6 +33,10 @@ interface IAppState {
     setLogin: (login: ILogin | null) => void;
     login: ILogin | null;
 
+    /** Tài khoản đang lọc ở trang Tổng quan; rỗng là tất cả. */
+    overviewTaxCode: string;
+    setOverviewTaxCode: (overviewTaxCode: string) => void;
+
     syncProgress: ISyncProgress | null;
     setSyncProgress: (payload: Record<string, any>) => void;
     openOverlay: boolean;
@@ -58,6 +62,8 @@ export const useAppStore = create<IAppState>()(
                 login: login
             })),
             login: null,
+            overviewTaxCode: "",
+            setOverviewTaxCode: (overviewTaxCode) => set({ overviewTaxCode }),
             syncProgress: null,
             setSyncProgress: (payload: Record<string, any> | null) => set((state) => ({
                 syncProgress: payload ? {
@@ -76,7 +82,8 @@ export const useAppStore = create<IAppState>()(
             partialize: (state) => ({
                 autostartInitialized: state.autostartInitialized,
                 delayRequest: state.delayRequest,
-                savePassword: state.savePassword
+                savePassword: state.savePassword,
+                overviewTaxCode: state.overviewTaxCode
             })
         }
     )

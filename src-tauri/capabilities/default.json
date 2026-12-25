@@ -5,7 +5,8 @@
   "windows": [
     "main",
     "splash",
-    "modal_screen"
+    "modal_screen",
+    "popup"
   ],
   "permissions": [
     "core:default",

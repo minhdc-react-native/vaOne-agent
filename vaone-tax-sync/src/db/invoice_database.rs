@@ -4,8 +4,8 @@ use crate::{
     },
     error::{Result, TaxSyncError},
     models::{
-        InvoiceDetailRetry, InvoiceStats, InvoiceStatsGroup, InvoiceUpload, SyncDay, SyncInvoice,
-        SyncInvoiceFilters, SyncInvoicePage,
+        InvoiceCounts, InvoiceDetailRetry, InvoiceKey, InvoiceStats, InvoiceStatsGroup, InvoiceUpload, SyncDay, SyncInvoice,
+        SyncInvoiceFilters, SyncInvoicePage, UnsyncedFilter, UnsyncedInvoice,
     },
 };
 use chrono::{DateTime, FixedOffset};
@@ -51,15 +51,9 @@ impl InvoiceDatabaseManager {
     }
 
     pub fn delete_tax_code(&self, tax_code: &str) -> Result<()> {
-        let tax_code = tax_code.trim();
+        let tax_code = validate_tax_code(tax_code)?;
 
-        if tax_code.is_empty() || !tax_code.chars().all(|c| c.is_ascii_digit() || c == '-') {
-            return Err(TaxSyncError::Database(
-                "Mã số thuế không hợp lệ".to_string(),
-            ));
-        }
-
-        let path = self.base_dir.join(format!("{tax_code}.sqlite3"));
+        let path = self.base_dir.join(database_file_name(&tax_code));
 
         if path.exists() {
             fs::remove_file(&path).map_err(|e| TaxSyncError::Database(e.to_string()))?;
@@ -79,14 +73,7 @@ impl InvoiceDatabase {
     /// Tạo database hóa đơn riêng cho một mã số thuế.
     /// Ví dụ: app-data/invoices/0101234567.sqlite3
     pub fn for_tax_code(base_dir: impl AsRef<Path>, tax_code: &str) -> Result<Self> {
-        let tax_code = tax_code.trim();
-
-        // Chỉ cho phép ký tự thường dùng trong mã số thuế, tránh path traversal.
-        if tax_code.is_empty() || !tax_code.bytes().all(|b| b.is_ascii_digit() || b == b'-') {
-            return Err(TaxSyncError::Database(format!(
-                "Mã số thuế không hợp lệ để tạo database hóa đơn: {tax_code}"
-            )));
-        }
+        let tax_code = validate_tax_code(tax_code)?;
 
         let base_dir = base_dir.as_ref();
         std::fs::create_dir_all(base_dir).map_err(|e| {
@@ -94,8 +81,8 @@ impl InvoiceDatabase {
         })?;
 
         let db = Self {
-            path: base_dir.join(format!("{tax_code}.sqlite3")),
-            tax_code: tax_code.to_string(),
+            path: base_dir.join(database_file_name(&tax_code)),
+            tax_code,
         };
 
         db.initialize()?;
@@ -106,7 +93,7 @@ impl InvoiceDatabase {
         let tax_code = validate_tax_code(tax_code)?;
 
         let base_dir = base_dir.as_ref();
-        let path = base_dir.join(format!("{tax_code}.sqlite3"));
+        let path = base_dir.join(database_file_name(&tax_code));
 
         if !path.is_file() {
             return Err(TaxSyncError::Database(format!(
@@ -119,12 +106,7 @@ impl InvoiceDatabase {
 
     /// Có thể dùng khi cần mở trực tiếp một file database đã biết.
     pub fn new(path: impl AsRef<Path>, tax_code: &str) -> Result<Self> {
-        let tax_code = tax_code.trim();
-        if tax_code.is_empty() || !tax_code.bytes().all(|b| b.is_ascii_digit() || b == b'-') {
-            return Err(TaxSyncError::Database(format!(
-                "Mã số thuế không hợp lệ: {tax_code}"
-            )));
-        }
+        let tax_code = validate_tax_code(tax_code)?;
 
         let path = path.as_ref().to_path_buf();
         if let Some(parent) = path.parent() {
@@ -133,7 +115,7 @@ impl InvoiceDatabase {
 
         let db = Self {
             path,
-            tax_code: tax_code.to_string(),
+            tax_code,
         };
         db.initialize()?;
         Ok(db)
@@ -594,7 +576,7 @@ impl InvoiceDatabase {
         let conn = self.connect()?;
         let mut stmt = conn
             .prepare(
-                "SELECT invoice_key, nbmst, khhdon, shdon, khmshdon
+                "SELECT invoice_key, nbmst, khhdon, shdon, khmshdon, invoice_date
                  FROM sync_invoices
                  WHERE tax_code = ?1 AND invoice_type = ?2
                    AND detail_status IN ('pending', 'failed')
@@ -612,6 +594,7 @@ impl InvoiceDatabase {
                     khhdon: row.get(2)?,
                     shdon: row.get(3)?,
                     khmshdon: row.get(4)?,
+                    invoice_date: row.get(5)?,
                 })
             })
             .map_err(db_error)?;
@@ -708,16 +691,17 @@ impl InvoiceDatabase {
                  upload_error = NULL,
                  updated_at = CURRENT_TIMESTAMP
              WHERE tax_code = ?1 AND invoice_type = ?2 AND invoice_key = ?3
-               AND detail_status = 'completed' AND xml_data IS NOT NULL",
+               AND detail_status = 'completed'",
                 params![tax_code, invoice_type, invoice_key],
             )
             .map_err(db_error)?;
 
-        // Không cập nhật được dòng nào (vd: hóa đơn chưa có XML) thì báo lỗi,
+        // Hóa đơn không có XML vẫn hợp lệ: khi đó dữ liệu gửi đi là phần chi tiết.
+        // Không cập nhật được dòng nào thì báo lỗi,
         // tránh việc caller đếm là đã upload trong khi trạng thái DB không đổi.
         if affected == 0 {
             return Err(TaxSyncError::Database(format!(
-                "Không cập nhật được trạng thái upload (không có dòng phù hợp hoặc thiếu XML): invoice_key={invoice_key}"
+                "Không cập nhật được trạng thái upload (không có dòng phù hợp): invoice_key={invoice_key}"
             )));
         }
 
@@ -1344,63 +1328,7 @@ impl InvoiceDatabase {
             )
             .map_err(db_error)?;
 
-        let rows = stmt
-            .query_map(params![tax_code, limit], |row| {
-                let summary_data: Vec<u8> = row.get(3)?;
-                let xml_data: Option<Vec<u8>> = row.get(4)?;
-
-                let summary_json = decompress_zstd_json_text(&summary_data).map_err(|e| {
-                    rusqlite::Error::FromSqlConversionFailure(
-                        3,
-                        rusqlite::types::Type::Blob,
-                        Box::new(std::io::Error::other(e)),
-                    )
-                })?;
-
-                let xml_data = xml_data
-                    .map(|data| {
-                        decompress_zstd_xml(&data).map_err(|e| {
-                            rusqlite::Error::FromSqlConversionFailure(
-                                4,
-                                rusqlite::types::Type::Blob,
-                                Box::new(std::io::Error::other(e)),
-                            )
-                        })
-                    })
-                    .transpose()?;
-
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, u8>(2)?,
-                    summary_json,
-                    xml_data,
-                ))
-            })
-            .map_err(db_error)?;
-
-        let mut invoices = Vec::new();
-
-        for row in rows {
-            let (tax_code, invoice_key, invoice_type, summary_json, xml_data) =
-                row.map_err(db_error)?;
-
-            let invoice: Value = serde_json::from_str(&summary_json).map_err(|e| {
-                TaxSyncError::Database(format!(
-                    "Không thể parse summary_json của hóa đơn {invoice_key}: {e}"
-                ))
-            })?;
-
-            invoices.push(InvoiceUpload {
-                tax_code,
-                invoice_key,
-                invoice_type,
-                invoice,
-                xml_data,
-            });
-        }
-
-        Ok(invoices)
+        read_uploads(&mut stmt, params![tax_code, limit])
     }
 
     /// tax_sync=true: xóa dữ liệu hóa đơn trong khoảng ngày để đồng bộ lại.
@@ -1539,6 +1467,71 @@ impl InvoiceDatabase {
     }
 }
 
+/// Đọc hóa đơn cần đẩy từ câu truy vấn trả về lần lượt
+/// tax_code, invoice_key, invoice_type, summary_json, xml_data.
+fn read_uploads(
+    stmt: &mut rusqlite::Statement<'_>,
+    params: &[&dyn rusqlite::ToSql],
+) -> Result<Vec<InvoiceUpload>> {
+    let rows = stmt
+        .query_map(params, |row| {
+            let summary_data: Vec<u8> = row.get(3)?;
+            let xml_data: Option<Vec<u8>> = row.get(4)?;
+
+            let summary_json = decompress_zstd_json_text(&summary_data).map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    3,
+                    rusqlite::types::Type::Blob,
+                    Box::new(std::io::Error::other(e)),
+                )
+            })?;
+
+            let xml_data = xml_data
+                .map(|data| {
+                    decompress_zstd_xml(&data).map_err(|e| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            4,
+                            rusqlite::types::Type::Blob,
+                            Box::new(std::io::Error::other(e)),
+                        )
+                    })
+                })
+                .transpose()?;
+
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, u8>(2)?,
+                summary_json,
+                xml_data,
+            ))
+        })
+        .map_err(db_error)?;
+
+    let mut invoices = Vec::new();
+
+    for row in rows {
+        let (tax_code, invoice_key, invoice_type, summary_json, xml_data) =
+            row.map_err(db_error)?;
+
+        let invoice: Value = serde_json::from_str(&summary_json).map_err(|e| {
+            TaxSyncError::Database(format!(
+                "Không thể parse summary_json của hóa đơn {invoice_key}: {e}"
+            ))
+        })?;
+
+        invoices.push(InvoiceUpload {
+            tax_code,
+            invoice_key,
+            invoice_type,
+            invoice,
+            xml_data,
+        });
+    }
+
+    Ok(invoices)
+}
+
 fn validate_tax_code(tax_code: &str) -> Result<String> {
     let tax_code = tax_code.trim();
 
@@ -1548,11 +1541,256 @@ fn validate_tax_code(tax_code: &str) -> Result<String> {
         ));
     }
 
-    if !tax_code.bytes().all(|b| b.is_ascii_digit() || b == b'-') {
-        return Err(TaxSyncError::Database(
-            "Mã số thuế chỉ được chứa chữ số và dấu gạch ngang (-)".to_string(),
-        ));
+    Ok(tax_code.to_string())
+}
+
+/// Tên file database của một mã số thuế. Mã được nhập tự do nên mọi ký tự ngoài
+/// chữ số và '-' đều được mã hóa: không thoát khỏi thư mục (`../`), và hai mã chỉ
+/// khác hoa/thường không trùng file trên macOS, Windows.
+fn database_file_name(tax_code: &str) -> String {
+    let mut name = String::new();
+    for byte in tax_code.bytes() {
+        if byte.is_ascii_digit() || byte == b'-' {
+            name.push(byte as char);
+        } else {
+            name.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    name + ".sqlite3"
+}
+
+// -------------------------------------------------------------------------
+// Hóa đơn chưa đồng bộ sang ứng dụng (người dùng tự chọn trên web)
+// -------------------------------------------------------------------------
+
+const UNSYNCED_WHERE: &str = "tax_code = ?1
+    AND detail_status = 'completed' AND upload_status <> 'completed'
+    AND (?2 IS NULL OR invoice_type = ?2)
+    AND (?3 IS NULL OR invoice_date >= ?3)
+    AND (?4 IS NULL OR invoice_date <= ?4)";
+
+impl InvoiceDatabase {
+    /// Danh sách rút gọn, không đọc nội dung và XML của hóa đơn.
+    pub fn get_unsynced_invoices(
+        &self,
+        filter: &UnsyncedFilter,
+        page: u32,
+        page_size: u32,
+    ) -> Result<(Vec<UnsyncedInvoice>, i64)> {
+        let conn = self.connect()?;
+        let (invoice_type, from, to) = (filter.invoice_type, &filter.from_date, &filter.to_date);
+        let total = conn
+            .query_row(
+                &format!("SELECT COUNT(*) FROM sync_invoices WHERE {UNSYNCED_WHERE}"),
+                params![self.tax_code, invoice_type, from, to],
+                |row| row.get(0),
+            )
+            .map_err(db_error)?;
+
+        let page_size = page_size.clamp(1, 500);
+        let offset = (page.max(1) as i64 - 1) * page_size as i64;
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT invoice_type, invoice_key, khmshdon, khhdon, shdon, invoice_date,
+                        nbnmmst, nbnmten, tgtttbso, tthai, upload_error
+                 FROM sync_invoices WHERE {UNSYNCED_WHERE}
+                 ORDER BY invoice_date DESC, khhdon DESC, shdon DESC, invoice_key
+                 LIMIT ?5 OFFSET ?6"
+            ))
+            .map_err(db_error)?;
+        let items = stmt
+            .query_map(
+                params![self.tax_code, invoice_type, from, to, page_size, offset],
+                |row| {
+                    Ok(UnsyncedInvoice {
+                        invoice_type: row.get(0)?,
+                        invoice_key: row.get(1)?,
+                        khmshdon: row.get(2)?,
+                        khhdon: row.get(3)?,
+                        shdon: row.get(4)?,
+                        invoice_date: row.get(5)?,
+                        partner_tax_code: row.get(6)?,
+                        partner_name: row.get(7)?,
+                        tgtttbso: row.get(8)?,
+                        tthai: row.get(9)?,
+                        upload_error: row.get(10)?,
+                    })
+                },
+            )
+            .map_err(db_error)?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(db_error)?;
+        Ok((items, total))
     }
 
-    Ok(tax_code.to_string())
+    /// Khóa của mọi hóa đơn chưa đồng bộ, cũ nhất trước.
+    pub fn get_unsynced_keys(&self, filter: &UnsyncedFilter) -> Result<Vec<InvoiceKey>> {
+        let conn = self.connect()?;
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT invoice_type, invoice_key FROM sync_invoices WHERE {UNSYNCED_WHERE}
+                 ORDER BY invoice_date, invoice_key"
+            ))
+            .map_err(db_error)?;
+        let rows = stmt
+            .query_map(
+                params![self.tax_code, filter.invoice_type, filter.from_date, filter.to_date],
+                |row| {
+                    Ok(InvoiceKey {
+                        invoice_type: row.get(0)?,
+                        invoice_key: row.get(1)?,
+                    })
+                },
+            )
+            .map_err(db_error)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(db_error)
+    }
+
+    /// Đọc đủ dữ liệu của các hóa đơn được chọn; bỏ qua hóa đơn đã đồng bộ.
+    pub fn get_unsynced_by_keys(&self, keys: &[InvoiceKey]) -> Result<Vec<InvoiceUpload>> {
+        let conn = self.connect()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT tax_code, invoice_key, invoice_type, summary_json, xml_data
+                 FROM sync_invoices
+                 WHERE tax_code = ?1 AND invoice_type = ?2 AND invoice_key = ?3
+                   AND detail_status = 'completed' AND upload_status <> 'completed'",
+            )
+            .map_err(db_error)?;
+        let mut invoices = Vec::new();
+        for key in keys {
+            invoices.extend(read_uploads(
+                &mut stmt,
+                params![self.tax_code, key.invoice_type, key.invoice_key],
+            )?);
+        }
+        Ok(invoices)
+    }
+}
+
+// -------------------------------------------------------------------------
+// Tổng quan
+// -------------------------------------------------------------------------
+
+impl InvoiceDatabase {
+    /// Đếm hóa đơn theo trạng thái. Trạng thái upload chỉ tính khi đã có chi tiết.
+    /// Truy vấn nằm gọn trong index idx_sync_invoices_retry nên không đọc cột BLOB.
+    pub fn get_invoice_counts(&self) -> Result<InvoiceCounts> {
+        let conn = self.connect()?;
+        conn.query_row(
+            "SELECT
+                COUNT(*),
+                COALESCE(SUM(detail_status IN ('pending', 'running')), 0),
+                COALESCE(SUM(detail_status = 'failed'), 0),
+                COALESCE(SUM(detail_status = 'completed' AND upload_status IN ('pending', 'running')), 0),
+                COALESCE(SUM(detail_status = 'completed' AND upload_status = 'failed'), 0)
+             FROM sync_invoices
+             WHERE tax_code = ?1",
+            params![self.tax_code],
+            |row| {
+                Ok(InvoiceCounts {
+                    total: row.get(0)?,
+                    pending_detail: row.get(1)?,
+                    failed_detail: row.get(2)?,
+                    pending_upload: row.get(3)?,
+                    failed_upload: row.get(4)?,
+                })
+            },
+        )
+        .map_err(db_error)
+    }
+
+    /// Số hóa đơn theo (ngày lập, loại hóa đơn), từ ngày `from_date` (YYYY-MM-DD).
+    pub fn get_daily_counts(&self, from_date: &str) -> Result<Vec<(String, i64, i64)>> {
+        let conn = self.connect()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT invoice_date, invoice_type, COUNT(*)
+                 FROM sync_invoices
+                 WHERE tax_code = ?1 AND invoice_type IN (1, 2, 3, 4) AND invoice_date >= ?2
+                 GROUP BY invoice_date, invoice_type",
+            )
+            .map_err(db_error)?;
+        let rows = stmt
+            .query_map(params![self.tax_code, from_date], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .map_err(db_error)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(db_error)
+    }
+}
+
+#[cfg(test)]
+mod overview_tests {
+    use super::*;
+
+    #[test]
+    fn free_form_tax_codes_stay_inside_base_dir() {
+        assert_eq!(database_file_name("0101234567-001"), "0101234567-001.sqlite3");
+
+        let dir = std::env::temp_dir().join(format!("vaone-taxcode-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let codes = ["../abc", "ABC 1", "abc 1", "Mã/số\\thuế"];
+        let manager = InvoiceDatabaseManager::new(dir.clone());
+        for code in codes {
+            manager.initialize_tax_code(code).unwrap();
+            let db = InvoiceDatabase::open_existing(&dir, code).unwrap();
+            assert_eq!(db.path.parent(), Some(dir.as_path()));
+            db.ensure_sync_day(code, 1, "2026-12-24").unwrap();
+            assert_eq!(db.get_sync_days(code, None).unwrap().len(), 1);
+        }
+        for code in codes {
+            manager.delete_tax_code(code).unwrap();
+            assert!(InvoiceDatabase::open_existing(&dir, code).is_err());
+        }
+        assert!(manager.initialize_tax_code("  ").is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn counts_are_disjoint_and_grouped_by_day() {
+        let dir = std::env::temp_dir().join(format!("vaone-overview-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let db = InvoiceDatabase::for_tax_code(&dir, "0100000017").unwrap();
+        assert_eq!(db.get_invoice_counts().unwrap().total, 0);
+
+        let conn = db.connect().unwrap();
+        let rows = [
+            (1, "2026-12-24", "pending", "pending"),
+            (1, "2026-12-24", "failed", "failed"),
+            (2, "2026-12-25", "completed", "pending"),
+            (3, "2026-12-25", "completed", "failed"),
+            (4, "2026-12-01", "completed", "completed"),
+        ];
+        for (i, (kind, date, detail, upload)) in rows.iter().enumerate() {
+            db.ensure_sync_day("0100000017", *kind, date).unwrap();
+            conn.execute(
+                "INSERT INTO sync_invoices (tax_code, invoice_type, invoice_key, invoice_date,
+                    summary_json, detail_status, upload_status)
+                 VALUES ('0100000017', ?1, ?2, ?3, x'00', ?4, ?5)",
+                params![kind, i.to_string(), date, detail, upload],
+            )
+            .unwrap();
+        }
+
+        let c = db.get_invoice_counts().unwrap();
+        assert_eq!(
+            (c.total, c.pending_detail, c.failed_detail, c.pending_upload, c.failed_upload),
+            (5, 1, 1, 1, 1)
+        );
+        let mut daily = db.get_daily_counts("2026-12-12").unwrap();
+        daily.sort();
+        assert_eq!(
+            daily,
+            vec![
+                ("2026-12-24".to_string(), 1, 2),
+                ("2026-12-25".to_string(), 2, 1),
+                ("2026-12-25".to_string(), 3, 1),
+            ]
+        );
+        drop(conn);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

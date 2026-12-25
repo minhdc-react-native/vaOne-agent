@@ -1,17 +1,19 @@
 use crate::models::system::AgentInfo;
-use crate::models::system::Login;
+use crate::models::system::{Login, UpdateAvailablePayload};
+use crate::services::popup;
 use crate::services::progress_store::ProgressStore;
 use crate::services::update::check_update_on_startup;
-use crate::services::update::update_and_restart;
+use crate::services::update::{self, update_in_place};
 use crate::state::APP_HANDLE;
 use crate::state::APP_STATE;
 use crate::state::CURRENT_ROUTE;
-use crate::state::ONLINE_MENU;
 use crate::state::WS_STATE;
+use crate::utils::public::navigate_to_route;
 use crate::window_config;
 use captcha_db::DATABASE_NAME;
 use serde::Serialize;
 use serde_json::Value;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tauri::webview::PageLoadEvent;
 use tauri::WebviewUrl;
@@ -27,6 +29,25 @@ pub fn set_current_route(route: String) {
         .get_or_init(|| Mutex::new(String::new()))
         .lock()
         .unwrap() = route;
+}
+
+/// Popup đã vẽ xong lần đầu: hiện lên cạnh icon khay.
+#[tauri::command]
+pub async fn popup_ready(window: WebviewWindow) {
+    if window.label() == popup::POPUP_LABEL {
+        popup::show(&window);
+    }
+}
+
+/// Mở một trang của cửa sổ chính (gọi từ popup).
+#[tauri::command]
+pub async fn open_main_route(app: AppHandle, route: String) -> Result<(), String> {
+    if !matches!(route.as_str(), "/dashboard" | "/tax-config" | "/settings") {
+        return Err(format!("Trang không hợp lệ: {route}"));
+    }
+    popup::hide(&app);
+    navigate_to_route(&route);
+    Ok(())
 }
 
 #[tauri::command]
@@ -50,13 +71,6 @@ pub fn call_emit_event(event: String, tenant_id: String, data: Value) -> Result<
 
 #[tauri::command]
 pub fn connect_invoice(login: Login) -> Result<(), String> {
-    let new_label = format!("{}:{}", login.source, login.username);
-
-    if let Some(item) = ONLINE_MENU.get() {
-        item.set_text(&format!("● {}", new_label))
-            .map_err(|e| e.to_string())?;
-    }
-
     let app_state = APP_STATE.get().ok_or("APP_STATE chưa được khởi tạo")?;
 
     let mut state = app_state.lock().map_err(|e| e.to_string())?;
@@ -76,6 +90,9 @@ pub fn get_agent_info() -> AgentInfo {
         os: std::env::consts::OS.into(),
     }
 }
+/// Cửa sổ chính đang ở bố cục chuẩn (không toàn màn hình).
+static SHELL_PLACED: AtomicBool = AtomicBool::new(false);
+
 #[tauri::command]
 pub fn page_ready(
     window: WebviewWindow,
@@ -92,9 +109,16 @@ pub fn page_ready(
         return;
     };
 
-    if show {
-        let can_resize = matches!(name.as_str(), "report" | "historyInvoice");
-        let _ = window.set_resizable(can_resize);
+    let is_shell = window_config::is_shell_page(&name);
+    // Chuyển giữa các trang trong cửa sổ chính: giữ nguyên vị trí và kích thước.
+    let keep_layout = SHELL_PLACED.swap(show && is_shell && !full_screen, Ordering::SeqCst)
+        && is_shell
+        && !full_screen
+        && window.is_visible().unwrap_or(false);
+
+    if show && !keep_layout {
+        let _ = window.set_resizable(is_shell || name == "report");
+        let _ = window.set_min_size(is_shell.then_some(LogicalSize::new(860.0, 540.0)));
 
         if let Ok(Some(monitor)) = window.current_monitor() {
             let scale = monitor.scale_factor();
@@ -132,7 +156,8 @@ pub fn page_ready(
 
         let _ = window.show();
         let _ = window.set_focus();
-    } else {
+    } else if !show {
+        let _ = window.set_min_size(None::<LogicalSize<f64>>);
         let _ = window.hide();
         let _ = window.set_size(Size::Logical(LogicalSize { width, height }));
     }
@@ -293,9 +318,12 @@ pub async fn get_report_template(app: AppHandle) -> Result<serde_json::Value, St
 
 #[tauri::command]
 pub async fn install_update(app: AppHandle) -> Result<(), String> {
-    let current_version = app.package_info().version.to_string();
+    update_in_place(app).await.map_err(|err| err.to_string())
+}
 
-    update_and_restart(app, current_version)
+#[tauri::command]
+pub async fn fetch_update(app: AppHandle) -> Result<Option<UpdateAvailablePayload>, String> {
+    update::fetch_update(&app)
         .await
         .map_err(|err| err.to_string())
 }

@@ -5,7 +5,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use crate::api::http::{self, wait};
-use crate::progress_bar;
 use crate::services::local_server::types::SourceInvoice;
 use crate::services::update::update_progress;
 use crate::utils::public::navigate_to_route;
@@ -188,7 +187,6 @@ async fn fetch_invoice_detail(
                 {
                     eprintln!("Post invoice failed: {}", err);
                     completed += 1;
-                    progress_bar(Some(completed), Some(num_of_invoice));
                     update_progress(None);
                     crate::state::update_sync_emit(&tenant_id, |s| {
                         s.completed += 1;
@@ -201,7 +199,6 @@ async fn fetch_invoice_detail(
                 // 2. Thành công
                 result.push(invoice.clone());
                 completed += 1;
-                progress_bar(Some(completed), Some(num_of_invoice));
                 let payload = json!({
                     "completed":Some(completed),
                     "invoice":{
@@ -221,7 +218,6 @@ async fn fetch_invoice_detail(
             Err(e) => {
                 println!("ERROR: {} => {}", url, e);
                 completed += 1;
-                progress_bar(Some(completed), Some(num_of_invoice));
                 let payload = json!({
                     "completed":Some(completed),
                     "invoice":{
@@ -269,7 +265,6 @@ pub async fn run_sync_flow(
         Ok(v) => v,
         Err(e) => {
             println!("ERROR: {}", e);
-            progress_bar(None, None);
             update_progress(None);
             crate::state::update_sync_emit(&tenant_id, |s| {
                 s.running = false;
@@ -286,14 +281,10 @@ pub async fn run_sync_flow(
     });
     update_progress(Some(&payload));
 
-    // KHÔNG gọi progress_bar() trong closure: closure chạy khi đang giữ lock
-    // APP_STATE, còn progress_bar chờ main thread -> deadlock với các command
-    // sync (vd. connect_invoice) cũng lock APP_STATE trên main thread.
     let total = invoices.len();
     crate::state::update_sync_emit(&tenant_id, |s| {
         s.total = Some(total);
     });
-    progress_bar(Some(0), Some(total));
     // 2. fetch detail
     let _details = match fetch_invoice_detail(
         tenant_id.clone(),
@@ -308,7 +299,6 @@ pub async fn run_sync_flow(
         Ok(v) => v,
         Err(_) => vec![],
     };
-    progress_bar(None, None);
     update_progress(None);
     // 3. final state
     crate::state::update_sync_emit(&tenant_id, |s| {

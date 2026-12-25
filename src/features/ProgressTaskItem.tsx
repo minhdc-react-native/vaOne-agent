@@ -1,12 +1,13 @@
+import { formatDate } from "../api/services/tct.service";
 import { Loading } from "../components/Loading";
 import { InvoiceTask, TaskProgress, TaskStatus } from "../pages/ProgressTask";
-const TASK_LABELS: Record<InvoiceTask, string> = {
+export const TASK_LABELS: Record<InvoiceTask, string> = {
     download: "Tải hóa đơn",
     complete_details: "Bổ sung thông tin",
     upload: "Đẩy dữ liệu lên ứng dụng",
 };
 
-const mapInvoiceType: Record<number, string> = {
+export const INVOICE_TYPE_LABELS: Record<number, string> = {
     0: "",
     1: "Mua vào",
     2: "Bán ra",
@@ -14,18 +15,30 @@ const mapInvoiceType: Record<number, string> = {
     4: "Bán ra MTT"
 }
 
+/** Ví dụ "Mua vào, Bán ra"; rỗng khi chưa biết loại. */
+export const taskTypeText = (task: TaskProgress) =>
+    (task.invoice_types?.length ? task.invoice_types : [task.invoice_type])
+        .map((type) => INVOICE_TYPE_LABELS[type])
+        .filter(Boolean)
+        .join(", ");
+
+/** Ngày hóa đơn đang xử lý, hoặc khoảng ngày khi xử lý nhiều ngày cùng lúc. */
+export const taskDateText = (task: TaskProgress) =>
+    [task.invoice_date, task.invoice_date_to].filter(Boolean).map((date) => formatDate(date)).join(" – ");
+
 interface IProgressTaskItem {
     task: TaskProgress
 }
 export const ProgressTaskItem = ({ task }: IProgressTaskItem) => {
     const percent = getProgressPercent(task);
+    const typeText = taskTypeText(task);
     return (
         <div className="rounded border border-gray-200 bg-white p-3 shadow-sm">
             {/* Header */}
             <div className="mb-2 flex items-center justify-between gap-3">
                 <div className="min-w-0">
                     <div className="text-sm font-semibold text-gray-800">
-                        {TASK_LABELS[task.task]} ({mapInvoiceType[task.invoice_type]})
+                        {TASK_LABELS[task.task]}{typeText && ` (${typeText})`}
                     </div>
 
                     <div className="text-xs text-gray-500">
@@ -71,7 +84,7 @@ export const ProgressTaskItem = ({ task }: IProgressTaskItem) => {
                         )}
 
                         {task.invoice_date && (
-                            <span>Ngày: {task.invoice_date}</span>
+                            <span>Ngày: {taskDateText(task)}</span>
                         )}
                     </div>
                 )}
@@ -86,7 +99,7 @@ export const ProgressTaskItem = ({ task }: IProgressTaskItem) => {
     );
 }
 
-function getProgressPercent(progress: TaskProgress): number | null {
+export function getProgressPercent(progress: TaskProgress): number | null {
     if (progress.total == null || progress.total <= 0) {
         return null;
     }

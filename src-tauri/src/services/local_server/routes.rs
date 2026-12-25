@@ -1,5 +1,5 @@
 use super::handlers;
-use crate::services::ws;
+use crate::services::{web_sync, ws};
 use axum::{
     extract::DefaultBodyLimit,
     routing::{get, post},
@@ -17,6 +17,7 @@ pub fn router() -> Router {
         .route("/render_pdf", post(handlers::render_pdf))
         .route("/exit", post(handlers::exit_app))
         .merge(ws::router::router())
+        .merge(web_sync::router())
         .layer(CorsLayer::permissive())
         .layer(DefaultBodyLimit::max(100 * 1024 * 1024)) // 100MB
 }

@@ -47,9 +47,9 @@ const Button = forwardRef<HTMLButtonElement, ButtonProps>(
                 disabled={disabled || loading}
                 className={cn(
                     "inline-flex items-center justify-center",
-                    "gap-2",
-                    iconOnly ? "rounded-full" : "rounded-lg",
-                    !iconOnly && "h-8",
+                    "gap-1.5",
+                    iconOnly ? "rounded-full" : "rounded-md",
+                    !iconOnly && "h-7",
                     "text-sm",
                     "font-medium",
                     "transition-all",
@@ -59,7 +59,7 @@ const Button = forwardRef<HTMLButtonElement, ButtonProps>(
                     "disabled:pointer-events-none",
                     "disabled:opacity-50",
                     "hover:cursor-pointer",
-                    iconOnly ? "p-1 " : "px-4",
+                    iconOnly ? "p-1 " : "px-3",
 
                     variant === "primary" &&
                     "bg-(--primary) text-white hover:bg-(--primary-hover)",

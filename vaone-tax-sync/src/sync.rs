@@ -75,8 +75,7 @@ impl TaxSyncService {
         // Bước 1: Thông báo bắt đầu lấy danh sách hóa đơn.
         report_download_progress(
             observer,
-            &request.tax_code,
-            request.invoice_type,
+            &request,
             TaskStatus::Running,
             0,
             None,
@@ -111,14 +110,15 @@ impl TaxSyncService {
                 |progress| {
                     report_download_progress(
                         observer,
-                        &request.tax_code,
-                        request.invoice_type,
+                        &request,
                         TaskStatus::Running,
                         progress.completed_months,
                         Some(progress.total_months),
                         format!(
-                            "{} | Trang {} | Đã nhận {} hóa đơn",
-                            progress.message, progress.page, progress.total_invoices,
+                            "{} · Trang {} · {} hóa đơn",
+                            progress.current_from,
+                            progress.page.max(1),
+                            progress.total_invoices,
                         ),
                         None,
                         None,
@@ -134,8 +134,7 @@ impl TaxSyncService {
                 if self.cancel.is_cancelled() {
                     report_download_progress(
                         observer,
-                        &request.tax_code,
-                        request.invoice_type,
+                        &request,
                         TaskStatus::Cancelled,
                         0,
                         None,
@@ -164,8 +163,7 @@ impl TaxSyncService {
 
                 report_download_progress(
                     observer,
-                    &request.tax_code,
-                    request.invoice_type,
+                    &request,
                     TaskStatus::Failed,
                     0,
                     None,
@@ -182,8 +180,7 @@ impl TaxSyncService {
         if self.cancel.is_cancelled() {
             report_download_progress(
                 observer,
-                &request.tax_code,
-                request.invoice_type,
+                &request,
                 TaskStatus::Cancelled,
                 0,
                 Some(invoices.len()),
@@ -209,8 +206,7 @@ impl TaxSyncService {
 
         report_download_progress(
             observer,
-            &request.tax_code,
-            request.invoice_type,
+            &request,
             TaskStatus::Running,
             0,
             Some(total),
@@ -240,8 +236,7 @@ impl TaxSyncService {
 
                     report_download_progress(
                         observer,
-                        &request.tax_code,
-                        request.invoice_type,
+                        &request,
                         TaskStatus::Running,
                         processed,
                         Some(total),
@@ -267,8 +262,7 @@ impl TaxSyncService {
 
                 report_download_progress(
                     observer,
-                    &request.tax_code,
-                    request.invoice_type,
+                    &request,
                     TaskStatus::Running,
                     processed,
                     Some(total),
@@ -312,8 +306,7 @@ impl TaxSyncService {
 
                     report_download_progress(
                         observer,
-                        &request.tax_code,
-                        request.invoice_type,
+                        &request,
                         TaskStatus::Running,
                         processed,
                         Some(total),
@@ -329,8 +322,7 @@ impl TaxSyncService {
 
                     report_download_progress(
                         observer,
-                        &request.tax_code,
-                        request.invoice_type,
+                        &request,
                         TaskStatus::Running,
                         processed,
                         Some(total),
@@ -349,8 +341,7 @@ impl TaxSyncService {
 
             report_download_progress(
                 observer,
-                &request.tax_code,
-                request.invoice_type,
+                &request,
                 TaskStatus::Cancelled,
                 processed,
                 Some(total),
@@ -367,8 +358,7 @@ impl TaxSyncService {
         if summary.failed > 0 {
             report_download_progress(
                 observer,
-                &request.tax_code,
-                request.invoice_type,
+                &request,
                 TaskStatus::Failed,
                 processed,
                 Some(total),
@@ -417,8 +407,7 @@ impl TaxSyncService {
 
             report_download_progress(
                 observer,
-                &request.tax_code,
-                request.invoice_type,
+                &request,
                 TaskStatus::Cancelled,
                 processed,
                 Some(total),
@@ -430,8 +419,7 @@ impl TaxSyncService {
         } else {
             report_download_progress(
                 observer,
-                &request.tax_code,
-                request.invoice_type,
+                &request,
                 TaskStatus::Completed,
                 processed,
                 Some(total),
@@ -535,7 +523,7 @@ impl TaxSyncService {
                 total,
                 format!("Đang bổ sung thông tin hóa đơn {}", invoice.shdon),
                 invoice_type,
-                None,
+                Some(invoice.invoice_date.clone()),
                 Some(invoice.shdon),
                 Some(invoice.khhdon.clone()),
                 None,
@@ -583,7 +571,7 @@ impl TaxSyncService {
                         total,
                         format!("Đã bổ sung thông tin hóa đơn {}", invoice.shdon),
                         invoice_type,
-                        None,
+                        Some(invoice.invoice_date.clone()),
                         Some(invoice.shdon),
                         Some(invoice.khhdon.clone()),
                         Some(true),
@@ -594,6 +582,29 @@ impl TaxSyncService {
                 Err(err) => {
                     if self.cancel.is_cancelled() {
                         break;
+                    }
+
+                    // MST đang bị chặn: dừng tại đây, giữ hóa đơn chờ lượt sau
+                    // và nhường cho MST khác.
+                    if err
+                        .downcast_ref::<TaxSyncError>()
+                        .is_some_and(TaxSyncError::is_rate_limited)
+                    {
+                        report_detail_progress(
+                            observer,
+                            tax_code,
+                            TaskStatus::Failed,
+                            processed - 1,
+                            total,
+                            "Cơ quan thuế đang tạm chặn, sẽ tự tiếp tục sau",
+                            invoice_type,
+                            None,
+                            None,
+                            None,
+                            Some(false),
+                            Some(err.to_string()),
+                        );
+                        return Err(err);
                     }
 
                     failed += 1;
@@ -620,7 +631,7 @@ impl TaxSyncService {
                         total,
                         format!("Bổ sung thông tin hóa đơn {} thất bại", invoice.shdon),
                         invoice_type,
-                        None,
+                        Some(invoice.invoice_date.clone()),
                         Some(invoice.shdon),
                         Some(invoice.khhdon.clone()),
                         Some(false),
@@ -716,8 +727,7 @@ fn dates_between(from: &str, to: &str) -> Result<Vec<String>> {
 
 fn report_download_progress(
     observer: &dyn SyncObserver,
-    tax_code: &str,
-    invoice_type: u8,
+    request: &SyncRequest,
     status: TaskStatus,
     completed: usize,
     total: Option<usize>,
@@ -727,14 +737,16 @@ fn report_download_progress(
     error: Option<String>,
 ) {
     observer.on_progress(TaskProgress {
-        tax_code: tax_code.to_string(),
+        tax_code: request.tax_code.clone(),
         task: InvoiceTask::Download,
         status,
         completed,
         total,
         message: message.into(),
-        invoice_type: invoice_type,
-        invoice_date: None,
+        invoice_type: request.invoice_type,
+        invoice_types: vec![request.invoice_type],
+        invoice_date: Some(request.from_date.clone()),
+        invoice_date_to: (request.to_date != request.from_date).then(|| request.to_date.clone()),
         invoice_number: None,
         invoice_serial: None,
         success,
@@ -765,7 +777,9 @@ fn report_detail_progress(
         total: Some(total),
         message: message.into(),
         invoice_type,
+        invoice_types: vec![invoice_type],
         invoice_date,
+        invoice_date_to: None,
         invoice_number,
         invoice_serial,
         success,
