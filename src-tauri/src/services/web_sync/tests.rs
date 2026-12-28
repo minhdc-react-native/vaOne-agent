@@ -78,6 +78,22 @@ fn only_known_web_origins_may_connect() {
 }
 
 #[test]
+fn dev_web_origin_only_in_debug_build() {
+    assert_eq!(
+        origin_allowed("http://118.71.49.147:8089"),
+        cfg!(debug_assertions)
+    );
+    for origin in [
+        "http://118.71.49.147",
+        "http://118.71.49.147:8090",
+        "https://118.71.49.147:8089",
+        "http://118.71.49.147:8089.evil.com",
+    ] {
+        assert!(!origin_allowed(origin), "{origin}");
+    }
+}
+
+#[test]
 fn manual_sync_pulls_then_marks() {
     let f = fixture(false);
     let s = &f.session;

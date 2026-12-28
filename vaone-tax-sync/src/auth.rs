@@ -16,6 +16,19 @@ use crate::{
 const CAPTCHA_URL: &str = "https://hoadondientu.gdt.gov.vn/api/captcha";
 const LOGIN_URL: &str = "https://hoadondientu.gdt.gov.vn/api/security-taxpayer/authenticate";
 const PROFILE_URL: &str = "https://hoadondientu.gdt.gov.vn/api/security-taxpayer/profile";
+
+const VASHOP_URL: &str = "https://web.vashop.vn";
+const VASHOP_IMPORT_PATH: &str = "/api/app/tax-department/import-tax-department-data";
+const VASHOP_LOGOUT_PATH: &str = "/api/app/user/logout";
+
+/// Địa chỉ gốc của ứng dụng: lấy `url_api` nếu có khai báo, bỏ dấu `/` thừa ở cuối.
+fn app_base_url<'a>(url_api: Option<&'a str>, default_url: &'a str) -> &'a str {
+    url_api
+        .map(|url| url.trim().trim_end_matches('/'))
+        .filter(|url| !url.is_empty())
+        .unwrap_or(default_url)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TypeApp {
     VaOnline,
@@ -522,14 +535,10 @@ impl TaxAuthService {
     ) -> Result<ApplicationLoginResponse> {
         let default_url: &str = match type_app {
             TypeApp::VaOne => "http://10.8.0.146:30334",
-            TypeApp::VaShop => "https://web.vashop.vn",
+            TypeApp::VaShop => VASHOP_URL,
             _ => unreachable!(),
         };
-        let base_url = account
-            .url_api
-            .as_deref()
-            .filter(|url| !url.trim().is_empty())
-            .unwrap_or(default_url);
+        let base_url = app_base_url(account.url_api.as_deref(), default_url);
 
         let client_id: &str = match type_app {
             TypeApp::VaOnline => "VaOnlineApi_App",
@@ -731,13 +740,10 @@ impl TaxAuthService {
     ) -> Result<ApplicationLoginResponse> {
         let default_url: &str = match type_app {
             TypeApp::VaOne => "http://10.8.0.146:30334",
-            TypeApp::VaShop => "https://web.vashop.vn",
+            TypeApp::VaShop => VASHOP_URL,
             _ => unreachable!(),
         };
-        let base_url = url_api
-            .as_deref()
-            .filter(|url| !url.trim().is_empty())
-            .unwrap_or(default_url);
+        let base_url = app_base_url(url_api.as_deref(), default_url);
 
         let client_id: &str = match type_app {
             TypeApp::VaOnline => "VaOnlineApi_App",
@@ -840,25 +846,23 @@ impl TaxAuthService {
                 TaxSyncError::Authentication("Không tìm thấy tenant_id hợp lệ".to_string())
             })?;
 
-        let default_url: String = match type_app {
-            TypeApp::VaOne => "http://10.8.0.146:30334".to_string(),
+        let url_api = token
+            .url_api
+            .as_deref()
+            .filter(|url| !url.trim().is_empty());
+
+        let url: String = match type_app {
+            TypeApp::VaOne => url_api.unwrap_or("http://10.8.0.146:30334").to_string(),
             TypeApp::VaShop => {
-                "https://web.vashop.vn/api/app/tax-department/import-tax-department-data"
-                    .to_string()
+                format!("{}{VASHOP_IMPORT_PATH}", app_base_url(url_api, VASHOP_URL))
             }
-            TypeApp::VaOnline => {
+            TypeApp::VaOnline => url_api.map(str::to_string).unwrap_or_else(|| {
                 format!(
                     "https://{}.vaonline.vn/api/TaxDepartment/ImportJsonData",
                     tenant_id
                 )
-            }
+            }),
         };
-
-        let url = token
-            .url_api
-            .as_deref()
-            .filter(|url| !url.trim().is_empty())
-            .unwrap_or(&default_url);
 
         let mut request = self.http.post(url).json(invoice);
 
@@ -1000,15 +1004,18 @@ impl TaxAuthService {
             return Ok(());
         };
 
-        let logout_url = account
+        let url_api = account
             .url_api
             .as_deref()
-            .filter(|url| !url.trim().is_empty())
-            .unwrap_or_else(|| match account.type_app.as_str() {
-                "vaOne" => "http://10.8.0.146:30334/api/account/logout",
-                "vaShop" => "https://web.vashop.vn/api/app/user/logout",
-                _ => unreachable!(),
-            });
+            .filter(|url| !url.trim().is_empty());
+
+        let logout_url = match account.type_app.as_str() {
+            "vaOne" => url_api
+                .unwrap_or("http://10.8.0.146:30334/api/account/logout")
+                .to_string(),
+            "vaShop" => format!("{}{VASHOP_LOGOUT_PATH}", app_base_url(url_api, VASHOP_URL)),
+            _ => unreachable!(),
+        };
 
         let response = self
             .http
@@ -1075,4 +1082,106 @@ fn truncate_body(body: &str) -> String {
 
 pub fn get_current_year() -> String {
     chrono::Local::now().year().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+
+    const TOKEN: &str =
+        r#"{"access_token":"tok","expires_in":3600,"refresh_token":"ref","token_type":"Bearer"}"#;
+
+    /// Máy chủ vaShop giả: đường dẫn lạ trả 400 rỗng như server thật.
+    /// Trả về URL (có `/` ở cuối) và danh sách dòng đầu của các request.
+    fn vashop() -> (String, Arc<Mutex<Vec<String>>>) {
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let log = requests.clone();
+        let url = crate::test_http::serve(move |head| {
+            let line = head.lines().next().unwrap().to_string();
+            let reply = match line.split(' ').nth(1).unwrap() {
+                "/api/abp/multi-tenancy/tenants/by-name/shop01" => {
+                    (200, r#"{"success":true,"tenantId":"t1"}"#)
+                }
+                "/connect/token" => (200, TOKEN),
+                VASHOP_IMPORT_PATH => (200, "{}"),
+                VASHOP_LOGOUT_PATH => (200, ""),
+                _ => (400, ""),
+            };
+            log.lock().unwrap().push(line);
+            reply
+        });
+        (url, requests)
+    }
+
+    fn account(url_api: &str) -> TaxAccount {
+        serde_json::from_value(serde_json::json!({
+            "tax_code": "0100000001",
+            "username": "0100000001",
+            "password_key": "",
+            "start_date": "2026-01-01",
+            "enabled": true,
+            "invoice_type": "",
+            "auto_sync": true,
+            "access_code": "shop01",
+            "type_app": "vaShop",
+            "user_app": "admin",
+            "auth_status": "",
+            "app_token": "tok",
+            "last_sync_status": "",
+            "url_api": url_api,
+            "auth_blocked": false,
+            "app_auth_status": "",
+            "app_auth_blocked": false,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn base_url_falls_back_and_drops_trailing_slash() {
+        for empty in [None, Some(""), Some("  "), Some("/")] {
+            assert_eq!(app_base_url(empty, VASHOP_URL), VASHOP_URL, "{empty:?}");
+        }
+        for url in ["http://a:1", "http://a:1/", " http://a:1// "] {
+            assert_eq!(app_base_url(Some(url), VASHOP_URL), "http://a:1");
+        }
+    }
+
+    /// Đăng nhập, làm mới token, gửi hóa đơn và đăng xuất đều đúng đường dẫn
+    /// dù địa chỉ khai báo có hay không có `/` ở cuối.
+    #[tokio::test]
+    async fn vashop_custom_url_reaches_every_api() {
+        let auth = TaxAuthService::new().unwrap();
+        let (with_slash, requests) = vashop();
+        for url in [with_slash.as_str(), with_slash.trim_end_matches('/')] {
+            requests.lock().unwrap().clear();
+            let account = account(url);
+            let shop = TypeApp::VaShop;
+
+            let token = auth
+                .check_application_login(&account, "pass", &shop)
+                .await
+                .unwrap();
+            auth.refresh_vaone_token("ref", &token.tenant_id, &shop, &account.url_api)
+                .await
+                .unwrap();
+            auth.post_data(&serde_json::json!({}), &token, &shop)
+                .await
+                .unwrap();
+            auth.logout_application(&account).await.unwrap();
+
+            assert_eq!(
+                *requests.lock().unwrap(),
+                [
+                    "get /api/abp/multi-tenancy/tenants/by-name/shop01 http/1.1".to_string(),
+                    "post /connect/token http/1.1".to_string(),
+                    "post /connect/token http/1.1".to_string(),
+                    format!("post {VASHOP_IMPORT_PATH} http/1.1"),
+                    format!("get {VASHOP_LOGOUT_PATH} http/1.1"),
+                ],
+                "{url}"
+            );
+        }
+    }
 }

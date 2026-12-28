@@ -45,6 +45,10 @@ use hub::{is_target_store, web_can_sync, WebSyncHub};
 /// này nghe trên máy người dùng, trang nào mở trong trình duyệt cũng gọi được.
 const WEB_ORIGINS: &[&str] = &["https://web.vashop.vn"];
 
+/// Trang web dev, chỉ bản debug của tray cho phép: http không mã hóa nên có thể
+/// bị chèn mã trên đường truyền, không được mở cho máy khách hàng.
+const DEV_WEB_ORIGINS: &[&str] = &["http://118.71.49.147:8089"];
+
 /// Số hóa đơn tối đa web lấy trong một lần.
 const MAX_PULL: usize = 100;
 
@@ -147,12 +151,13 @@ pub(crate) fn origin_allowed(origin: &str) -> bool {
     if WEB_ORIGINS.contains(&origin) {
         return true;
     }
-    // Bản dev của tray cho phép web chạy bằng Vite trên máy lập trình.
+    // Bản dev của tray cho phép thêm trang web dev và web chạy bằng Vite trên máy lập trình.
     cfg!(debug_assertions)
-        && url::Url::parse(origin)
-            .ok()
-            .and_then(|url| url.host_str().map(|h| h == "localhost" || h == "127.0.0.1"))
-            .unwrap_or(false)
+        && (DEV_WEB_ORIGINS.contains(&origin)
+            || url::Url::parse(origin)
+                .ok()
+                .and_then(|url| url.host_str().map(|h| h == "localhost" || h == "127.0.0.1"))
+                .unwrap_or(false))
 }
 
 async fn upgrade(headers: HeaderMap, ws: WebSocketUpgrade) -> Response {

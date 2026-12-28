@@ -963,7 +963,7 @@ export default function TaxAccountManager({ isRunning }: ITaxAccountManager) {
                             </div>
 
                             <Input
-                                label="Đường dẫn truy cập (cài riêng mới phải nhập)"
+                                label="Đường dẫn (API) truy cập (cài riêng mới phải nhập)"
                                 placeholder={"ví dụ: http://192.168.1.123:9999"}
                                 sizeInput="xs"
                                 labelPosition="border"
