@@ -25,6 +25,8 @@ pub struct TextRun {
 pub struct TextLine {
     pub runs: Vec<TextRun>,
     pub width: f32,
+    /// Cỡ chữ lớn nhất trong dòng, quyết định chiều cao của dòng.
+    pub font_size: f32,
 }
 #[derive(Debug, Clone)]
 pub struct TextLayoutResult {
@@ -203,7 +205,11 @@ pub struct ElementStyle {
     #[serde(rename = "textAlign")]
     pub text_align: Option<String>,
 
-    pub center_y: Option<bool>,
+    /// Căn dọc: top / middle / bottom. Không khai báo: ô tiêu đề bảng căn giữa,
+    /// còn lại căn trên.
+    #[serde(default)]
+    #[serde(rename = "verticalAlign")]
+    pub vertical_align: Option<String>,
 
     #[serde(default)]
     #[serde(rename = "fontWeight")]
@@ -273,7 +279,7 @@ impl Default for ElementStyle {
             font_size: None,
             color: Some("#000000".to_string()),
             text_align: Some("left".to_string()),
-            center_y: Some(false),
+            vertical_align: None,
             font_weight: Some("normal".to_string()),
             font_style: Some("normal".to_string()),
             text_decoration: Some("none".to_string()),

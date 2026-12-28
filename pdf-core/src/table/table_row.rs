@@ -163,6 +163,7 @@ impl TableRow {
             content: Self::apply_format(ctx, value, &format_string),
             style,
             is_row: true,
+            auto_height: column.auto_height.unwrap_or(true),
         }
     }
 
@@ -218,13 +219,18 @@ impl TableRow {
                 visible_if: None,
             };
 
-            let layout = TextLayout::layout(
+            let mut layout = TextLayout::layout(
                 fonts,
                 page_height,
                 &text,
                 &serde_json::json!({}),
                 ctx.clone(),
             );
+
+            // Cột tắt tự giãn chỉ giữ chỗ cho một dòng chữ.
+            if !cell.auto_height && layout.lines.len() > 1 {
+                layout.height -= TextLayout::lines_height(&layout.lines[1..]);
+            }
 
             // padding trên + dưới
             let cell_height = layout.height + 3.0;

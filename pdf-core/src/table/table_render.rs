@@ -70,19 +70,24 @@ impl TableRenderer {
             x: cell.x + 2.0,
             y: cell.y + if cell.is_row { 2.0 } else { 0.0 },
             width: cell.width - 4.0,
-            height: cell.height,
+            // Dòng dữ liệu cao = khối chữ cao nhất + 3px đệm: bỏ phần đệm để chữ
+            // một dòng nằm ngang nhau dù mỗi ô căn dọc một kiểu.
+            height: cell.height - if cell.is_row { 3.0 } else { 0.0 },
             content: cell.content.clone(),
             field_name: None,
             style: Some(cell.style.clone()),
-            auto_height: Some(true),
+            auto_height: Some(false),
             visible_if: None,
         };
         // if (text.x == 224.83746 && text.y == 287.9776) {
         //     println!("text style={:#?}", cell.style);
         // }
         let context = serde_json::json!({});
-        let layout: TextLayoutResult =
+        let mut layout: TextLayoutResult =
             TextLayout::layout(&fonts, page_height, &text, &context, ctx);
+        if cell.is_row && !cell.auto_height {
+            TextLayout::clip_to_height(fonts, &text, &mut layout);
+        }
         text::draw_text(ops, &fonts, &text, &layout, page_height);
     }
 

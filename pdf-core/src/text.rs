@@ -19,7 +19,15 @@ pub fn draw_text(
     // if (item.x == 224.83746 && item.y == 287.9776) {
     //     println!("base_style={:#?}", base_style);
     // }
-    for (index, line) in layout.lines.iter().enumerate() {
+    let Some(first) = layout.lines.first() else {
+        return;
+    };
+    let base_y = TextLayout::calc_y(fonts, page_height, item, layout);
+    let top = base_y + TextLayout::ascent(fonts, item, first.font_size);
+    // Khoảng cách từ đỉnh khối chữ tới đỉnh dòng đang vẽ.
+    let mut line_top = 0.0;
+
+    for line in &layout.lines {
         let mut width = 0.0;
 
         for run in &line.runs {
@@ -35,8 +43,8 @@ pub fn draw_text(
         }
 
         let x = TextLayout::calc_x(item, width, align);
-        let base_y = TextLayout::calc_y(fonts, page_height, item, layout);
-        let y = base_y - index as f32 * layout.line_height;
+        let y = top - line_top - TextLayout::ascent(fonts, item, line.font_size);
+        line_top += line.font_size * LINE_HEIGHT;
 
         // if let Some(name) = item.name.as_deref() {
         //     if name == "text_o3ak" || name == "****" {

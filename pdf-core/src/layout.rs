@@ -1,12 +1,16 @@
 use crate::fonts::PdfFonts;
 use crate::models::{TextElement, TextLayoutResult, TextLine, TextRun};
 use crate::template::{
-    evaluator::Evaluator, models::FormatterContext, parser::Parser, tokenizer::Tokenizer,
+    evaluator::Evaluator, models::FormatterContext, parser::Parser, tag::LINE_BREAK,
+    tokenizer::Tokenizer,
 };
 use crate::text::LINE_HEIGHT;
 use crate::utils::{resolve_value, Unit};
 use serde_json::{Map, Value};
 use ttf_parser::Face;
+
+/// Phần đệm dưới dòng chữ cuối khi tính chiều cao một khối chữ.
+const TEXT_PADDING_Y: f32 = 3.0;
 
 pub struct TextLayout;
 
@@ -133,27 +137,25 @@ impl TextLayout {
         item: &TextElement,
         layout: &TextLayoutResult,
     ) -> f32 {
-        let font = fonts.font(item);
-        let face = font.face().expect("Cannot parse font");
+        let first = layout.lines.first().map(|line| line.font_size);
+        let baseline_px = Self::ascent(fonts, item, first.unwrap_or(fonts.font_size(item)));
 
-        let units = face.units_per_em() as f32;
-        let ascender = face.ascender() as f32;
-
-        let baseline_pt = ascender * Unit::px_to_pt(fonts.font_size(item)).0 / units;
-
-        let baseline_px = Unit::pt_to_px(baseline_pt);
-
-        let offset = if Self::is_center(item) {
-            // Center cả chiều dọc
-            (item.height - layout.height) / 2.0
-        } else {
-            // Top
-            0.0
-        };
-
-        // let offset = (item.height - layout.height) / 2.0;
+        let offset = Self::vertical_offset(item, layout);
 
         page_height - layout.y - offset - baseline_px
+    }
+
+    /// Khoảng từ đỉnh dòng xuống đường chân chữ.
+    pub fn ascent(fonts: &PdfFonts, item: &TextElement, font_size: f32) -> f32 {
+        let font = fonts.font(item);
+        let face = font.face().expect("Cannot parse font");
+        let baseline_pt =
+            face.ascender() as f32 * Unit::px_to_pt(font_size).0 / face.units_per_em() as f32;
+        Unit::pt_to_px(baseline_pt)
+    }
+
+    pub fn lines_height(lines: &[TextLine]) -> f32 {
+        lines.iter().map(|line| line.font_size * LINE_HEIGHT).sum()
     }
 
     pub fn wrap_text(
@@ -174,62 +176,78 @@ impl TextLayout {
         let words = Self::split_runs(runs);
 
         let mut lines = Vec::<TextLine>::new();
-
         let mut current_runs = Vec::<TextRun>::new();
-
         let mut current_width = 0.0;
+        // Khoảng trắng ngay sau <br> không tính là chữ của dòng mới.
+        let mut after_break = false;
+
+        let make_line = |runs: Vec<TextRun>, width: f32| TextLine {
+            font_size: runs
+                .iter()
+                .map(|run| run.style.font_size.unwrap_or(font_size))
+                .reduce(f32::max)
+                .unwrap_or(font_size),
+            runs,
+            width,
+        };
 
         for run in words {
-            let width = Self::measure_run_width(fonts, &run, font_size);
-
-            // Từ bình thường
-            if width <= max_width {
-                if current_width + width <= max_width {
-                    current_width += width;
-                    current_runs.push(run);
-                } else {
-                    if !current_runs.is_empty() {
-                        lines.push(TextLine {
-                            runs: current_runs,
-                            width: current_width,
-                        });
-                    }
-
-                    current_runs = vec![run];
-                    current_width = width;
+            if run.text.starts_with(LINE_BREAK) {
+                while current_runs
+                    .last()
+                    .is_some_and(|run| run.text.trim().is_empty())
+                {
+                    current_runs.pop();
                 }
-
+                let width = current_runs
+                    .iter()
+                    .map(|run| Self::measure_run_width(fonts, run, font_size))
+                    .sum();
+                let mut line = make_line(std::mem::take(&mut current_runs), width);
+                if line.runs.is_empty() {
+                    line.font_size = run.style.font_size.unwrap_or(font_size);
+                }
+                lines.push(line);
+                current_width = 0.0;
+                after_break = true;
                 continue;
             }
+            if after_break && run.text.trim().is_empty() {
+                continue;
+            }
+            after_break = false;
 
-            // -------------------------
+            let width = Self::measure_run_width(fonts, &run, font_size);
+
             // Từ quá dài -> cắt theo ký tự
-            // -------------------------
-            for ch_run in Self::split_run_by_char(run) {
-                let ch_width = Self::measure_run_width(fonts, &ch_run, font_size);
+            let pieces = if width <= max_width {
+                vec![(run, width)]
+            } else {
+                Self::split_run_by_char(run)
+                    .into_iter()
+                    .map(|ch| {
+                        let width = Self::measure_run_width(fonts, &ch, font_size);
+                        (ch, width)
+                    })
+                    .collect()
+            };
 
-                if current_width + ch_width <= max_width {
-                    current_width += ch_width;
-                    current_runs.push(ch_run);
-                } else {
-                    if !current_runs.is_empty() {
-                        lines.push(TextLine {
-                            runs: current_runs,
-                            width: current_width,
-                        });
-                    }
-
-                    current_runs = vec![ch_run];
-                    current_width = ch_width;
+            for (piece, width) in pieces {
+                if current_width + width <= max_width {
+                    current_width += width;
+                    current_runs.push(piece);
+                    continue;
                 }
+                if !current_runs.is_empty() {
+                    lines.push(make_line(std::mem::take(&mut current_runs), current_width));
+                }
+                current_runs = vec![piece];
+                current_width = width;
             }
         }
 
         if !current_runs.is_empty() {
-            lines.push(TextLine {
-                runs: current_runs,
-                width: current_width,
-            });
+            lines.push(make_line(current_runs, current_width));
         }
 
         let real_width = lines.iter().map(|l| l.width).fold(0.0_f32, f32::max);
@@ -238,7 +256,7 @@ impl TextLayout {
         let auto_height = item.auto_height.unwrap_or(false);
 
         let height = if auto_height {
-            lines.len() as f32 * line_height + 3.0
+            Self::lines_height(&lines) + TEXT_PADDING_Y
         } else {
             item.height
         };
@@ -255,6 +273,63 @@ impl TextLayout {
             base_y: 0.0,
             visible: None,
         }
+    }
+
+    /// Bỏ các dòng không vừa `item.height` (luôn giữ ít nhất một dòng) và thêm
+    /// "…" vào cuối dòng còn lại.
+    pub fn clip_to_height(fonts: &PdfFonts, item: &TextElement, layout: &mut TextLayoutResult) {
+        let room = item.height - TEXT_PADDING_Y + 0.01 * layout.line_height;
+        let mut used = 0.0;
+        let max_lines = layout
+            .lines
+            .iter()
+            .take_while(|line| {
+                used += line.font_size * LINE_HEIGHT;
+                used <= room
+            })
+            .count()
+            .max(1);
+        if layout.lines.len() <= max_lines {
+            return;
+        }
+        layout.lines.truncate(max_lines);
+
+        let font_size = fonts.font_size(item);
+        let max_width = item.width - 4.0;
+        let Some(line) = layout.lines.last_mut() else {
+            return;
+        };
+        let Some(mut ellipsis) = line.runs.last().cloned() else {
+            return;
+        };
+        ellipsis.text = "…".to_string();
+        let ellipsis_width = Self::measure_run_width(fonts, &ellipsis, font_size);
+
+        while !line.runs.is_empty() {
+            let width: f32 = line
+                .runs
+                .iter()
+                .map(|run| Self::measure_run_width(fonts, run, font_size))
+                .sum();
+            let ends_with_space = line
+                .runs
+                .last()
+                .is_some_and(|run| run.text.ends_with(char::is_whitespace));
+            if !ends_with_space && width + ellipsis_width <= max_width {
+                break;
+            }
+            if let Some(last) = line.runs.last_mut() {
+                last.text.pop();
+            }
+            line.runs.retain(|run| !run.text.is_empty());
+        }
+
+        line.runs.push(ellipsis);
+        line.width = line
+            .runs
+            .iter()
+            .map(|run| Self::measure_run_width(fonts, run, font_size))
+            .sum();
     }
 
     fn measure_run_width(fonts: &PdfFonts, run: &TextRun, default_font_size: f32) -> f32 {
@@ -310,11 +385,26 @@ impl TextLayout {
             .collect()
     }
 
-    fn is_center(item: &TextElement) -> bool {
-        item.style
+    /// Khoảng đẩy chữ xuống theo `verticalAlign`.
+    ///
+    /// Text tự giãn chiều cao thì khung luôn vừa chữ nên không còn chỗ để căn.
+    fn vertical_offset(item: &TextElement, layout: &TextLayoutResult) -> f32 {
+        if item.auto_height.unwrap_or(false) {
+            return 0.0;
+        }
+
+        let content_height = Self::lines_height(&layout.lines) + TEXT_PADDING_Y;
+        let free = item.height - content_height;
+
+        match item
+            .style
             .as_ref()
-            .and_then(|style| style.center_y)
-            .unwrap_or(false)
+            .and_then(|style| style.vertical_align.as_deref())
+        {
+            Some("middle") => free / 2.0,
+            Some("bottom") => free,
+            _ => 0.0,
+        }
     }
 
     pub fn build_context(data: &Value, source: &str, target: &str, watch: &[String]) -> Value {

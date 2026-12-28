@@ -228,6 +228,10 @@ impl TableLayoutEngine {
                 style.text_align = e.text_align.clone();
             }
 
+            if style.vertical_align.is_none() {
+                style.vertical_align = e.vertical_align.clone();
+            }
+
             if style.border_color.is_none() {
                 style.border_color = e.border_color.clone();
             }
@@ -350,7 +354,12 @@ impl TableLayoutEngine {
                 //------------------------------------------
 
                 let mut style = Self::merge_style(&table.style, &cell.style);
-                style.center_y = Some(true);
+                // Căn dọc chung của bảng chỉ dành cho dòng dữ liệu, tiêu đề có căn riêng.
+                style.vertical_align = cell
+                    .style
+                    .as_ref()
+                    .and_then(|s| s.vertical_align.clone())
+                    .or_else(|| Some("middle".to_string()));
 
                 //------------------------------------------
                 // push
@@ -366,6 +375,7 @@ impl TableLayoutEngine {
                     row_span,
                     col_span,
                     is_row: false,
+                    auto_height: true,
                 });
 
                 //------------------------------------------
@@ -456,7 +466,9 @@ impl TableLayoutEngine {
                 let width = widths[i];
 
                 let mut style = Self::merge_style(&table.style, &col.body_style);
-                style.center_y = Some(true);
+                style
+                    .vertical_align
+                    .get_or_insert_with(|| "middle".to_string());
 
                 let content = if table.field_name.as_deref().unwrap_or("").trim().is_empty() {
                     if col.field_name.trim().is_empty() {
@@ -495,6 +507,7 @@ impl TableLayoutEngine {
 
                     col_span: 1,
                     is_row: false,
+                    auto_height: true,
                 });
 
                 x += width;

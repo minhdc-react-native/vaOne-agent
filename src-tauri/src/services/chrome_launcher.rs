@@ -5,9 +5,8 @@
 //! Safari, Firefox không có tùy chọn này nên file chỉ mở trang như bình thường.
 //!
 //! Mac dùng gói `.app`, Windows dùng shortcut `.lnk` (file `.bat` không đặt được
-//! icon và hiện cửa sổ đen khi mở). Cả hai mang icon quả địa cầu, tạo bằng lệnh
-//! `tauri icon` từ `resources/web-launcher`: `web.svg` cho Windows, `web-mac.svg`
-//! cho Mac (có nền trắng, thiếu nền thì macOS tự thêm nền xám).
+//! icon và hiện cửa sổ đen khi mở). Mỗi sản phẩm một icon, tạo bằng
+//! `resources/web-launcher/build-icons.py`.
 
 use std::{
     fs,
@@ -19,9 +18,17 @@ use url::Url;
 #[cfg(not(windows))]
 const LAUNCH: &str = "Contents/MacOS/launch";
 #[cfg(not(windows))]
-const MAC_ICON: &[u8] = include_bytes!("../../resources/web-launcher/web.icns");
+macro_rules! icon {
+    ($name:literal) => {
+        include_bytes!(concat!("../../resources/web-launcher/", $name, ".icns"))
+    };
+}
 #[cfg(windows)]
-const WINDOWS_ICON: &[u8] = include_bytes!("../../resources/web-launcher/web.ico");
+macro_rules! icon {
+    ($name:literal) => {
+        include_bytes!(concat!("../../resources/web-launcher/", $name, ".ico"))
+    };
+}
 const CHROMIUM_OPTIONS: &str = "--no-first-run --disable-features=LocalNetworkAccessChecks";
 
 #[derive(Debug, PartialEq)]
@@ -215,7 +222,7 @@ impl WebAddress {
 
     #[cfg(not(windows))]
     /// Các file trong gói `.app`.
-    fn mac_app(&self, browser: &Browser) -> [(&'static str, Vec<u8>); 3] {
+    fn mac_app(&self, browser: &Browser, icon: &[u8]) -> [(&'static str, Vec<u8>); 3] {
         // Thiếu LSArchitecturePriority thì máy Apple Silicon đòi cài Rosetta.
         let plist = format!(
             r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -236,9 +243,18 @@ impl WebAddress {
         );
         [
             ("Contents/Info.plist", plist.into_bytes()),
-            ("Contents/Resources/web.icns", MAC_ICON.to_vec()),
+            ("Contents/Resources/web.icns", icon.to_vec()),
             (LAUNCH, self.mac_script(browser).into_bytes()),
         ]
+    }
+}
+
+/// Tên và nội dung icon của sản phẩm; sản phẩm chưa có icon riêng dùng logo VACOM.
+fn product_icon(app_name: &str) -> (&'static str, &'static [u8]) {
+    match app_name {
+        "vaOne" => ("vaone", icon!("vaone")),
+        "vaShop" => ("vashop", icon!("vashop")),
+        _ => ("vacom", icon!("vacom")),
     }
 }
 
@@ -254,7 +270,7 @@ pub fn create(
     #[cfg(windows)]
     let (path, result) = {
         let path = dir.join(format!("{name}.lnk"));
-        let result = write_shortcut(&path, address, browser);
+        let result = write_shortcut(&path, app_name, address, browser);
         if result.is_ok() {
             // Bản cũ tạo file .bat cùng tên, để lại thì Desktop có hai icon.
             let _ = fs::remove_file(dir.join(format!("{name}.bat")));
@@ -264,7 +280,7 @@ pub fn create(
     #[cfg(not(windows))]
     let (path, result) = {
         let path = dir.join(format!("{name}.app"));
-        let result = write_app(&path, address, browser);
+        let result = write_app(&path, app_name, address, browser);
         (path, result)
     };
     result.map_err(|e| format!("Không tạo được file {}: {e}", path.display()))?;
@@ -272,7 +288,12 @@ pub fn create(
 }
 
 #[cfg(windows)]
-fn write_shortcut(path: &Path, address: &WebAddress, browser: &Browser) -> Result<(), String> {
+fn write_shortcut(
+    path: &Path,
+    app_name: &str,
+    address: &WebAddress,
+    browser: &Browser,
+) -> Result<(), String> {
     let exe = browser
         .find(&install_roots(), false)
         .ok_or_else(|| format!("không tìm thấy {}", browser.name))?;
@@ -280,9 +301,11 @@ fn write_shortcut(path: &Path, address: &WebAddress, browser: &Browser) -> Resul
 
     // Shortcut chỉ trỏ tới file icon nên icon phải nằm ở chỗ cố định trên máy.
     let icon_dir = local_data.join("vaone-web");
-    let icon = icon_dir.join("web.ico");
+    // Mỗi sản phẩm một tên file: Windows nhớ icon theo đường dẫn.
+    let (icon_name, icon_data) = product_icon(app_name);
+    let icon = icon_dir.join(format!("{icon_name}.ico"));
     fs::create_dir_all(&icon_dir)
-        .and_then(|()| fs::write(&icon, WINDOWS_ICON))
+        .and_then(|()| fs::write(&icon, icon_data))
         .map_err(|e| e.to_string())?;
 
     let arguments = address.windows_arguments(browser, &local_data.to_string_lossy());
@@ -328,10 +351,15 @@ fn save_shortcut(
 }
 
 #[cfg(not(windows))]
-fn write_app(app: &Path, address: &WebAddress, browser: &Browser) -> std::io::Result<()> {
+fn write_app(
+    app: &Path,
+    app_name: &str,
+    address: &WebAddress,
+    browser: &Browser,
+) -> std::io::Result<()> {
     fs::create_dir_all(app.join("Contents/MacOS"))?;
     fs::create_dir_all(app.join("Contents/Resources"))?;
-    for (path, content) in address.mac_app(browser) {
+    for (path, content) in address.mac_app(browser, product_icon(app_name).1) {
         fs::write(app.join(path), content)?;
     }
     #[cfg(unix)]
@@ -407,6 +435,14 @@ mod tests {
         }
     }
 
+    #[test]
+    fn each_product_has_its_own_icon() {
+        let icons = ["vaOne", "vaShop", "vaOnline"].map(product_icon);
+        assert_eq!(icons.map(|(name, _)| name), ["vaone", "vashop", "vacom"]);
+        assert_ne!(icons[0].1, icons[1].1);
+        assert_ne!(icons[1].1, icons[2].1);
+    }
+
     /// Safari, Firefox không hiểu các tùy chọn này.
     fn assert_options(text: &str, browser: &Browser) {
         for option in ["--user-data-dir", "--disable-features"] {
@@ -456,7 +492,7 @@ mod tests {
             assert!(plist.contains("<key>CFBundleIconFile</key><string>web</string>"));
             assert_eq!(
                 fs::read(app.join("Contents/Resources/web.icns")).unwrap(),
-                MAC_ICON
+                product_icon("vaShop").1
             );
         }
         fs::remove_dir_all(&dir).unwrap();

@@ -72,6 +72,11 @@ pub struct TableColumn {
     #[serde(default)]
     #[serde(rename = "bodyStyle")]
     pub body_style: Option<ElementStyle>,
+
+    /// Nội dung dài làm dòng dữ liệu cao thêm (mặc định). `false`: cột không
+    /// kéo dòng cao lên, chữ không vừa bị cắt và kết thúc bằng "…".
+    #[serde(default, rename = "autoHeight")]
+    pub auto_height: Option<bool>,
 }
 
 fn default_col_span() -> usize {
@@ -227,4 +232,6 @@ pub struct TableCellLayout {
     pub row_span: usize,
     pub col_span: usize,
     pub is_row: bool,
+    /// Theo `TableColumn::auto_height`, chỉ có tác dụng với dòng dữ liệu.
+    pub auto_height: bool,
 }

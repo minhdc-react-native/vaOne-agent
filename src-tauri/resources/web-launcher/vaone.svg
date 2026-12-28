@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="88 88 848 848">
+  <defs>
+    <linearGradient id="bar"><stop offset="0" stop-color="#e30d14"/><stop offset="1" stop-color="#ff6a1a"/></linearGradient>
+    <linearGradient id="page" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#f1f2f5"/></linearGradient>
+    <linearGradient id="red" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f5141b"/><stop offset="1" stop-color="#cb0000"/></linearGradient>
+    <linearGradient id="orange" x1="0" y1="0" x2="0" y2="1"><stop offset=".3" stop-color="#ff6315"/><stop offset="1" stop-color="#d9303a"/></linearGradient>
+    <clipPath id="tile"><rect x="100" y="100" width="824" height="824" rx="185"/></clipPath>
+  </defs>
+  <g clip-path="url(#tile)">
+    <path d="M100 100H924V924H100Z" fill="url(#page)"/>
+    <path d="M100 100H924V296H100Z" fill="url(#bar)"/>
+  </g>
+  <g fill="#fff">
+    <circle cx="252" cy="200" r="29"/>
+    <circle cx="344" cy="200" r="29" opacity=".75"/>
+    <circle cx="436" cy="200" r="29" opacity=".5"/>
+  </g>
+  <rect x="104" y="104" width="816" height="816" rx="181" fill="none" stroke="#5a0a0e" stroke-opacity=".25" stroke-width="8"/>
+  <g transform="translate(512 612) scale(0.8780) translate(-512 -512)">
+    <g fill="url(#red)">
+      <path d="M205 313C232 301 255 297 280 297C328 297 368 320 390 360L552 644C563 664 580 673 604 667L582 704C566 731 545 751 516 751C488 751 467 735 452 710L262 386C247 357 229 333 205 313Z"/>
+      <path d="M756 273C772 297 774 322 765 346L621 637C594 644 571 625 571 600C571 594 573 590 575 586L695 356L645 372L662 319Z"/>
+    </g>
+    <g fill="url(#orange)">
+      <path d="M615 340C604 372 610 408 629 435L557 574L494 459C480 431 489 405 516 389Z"/>
+      <path d="M756 273L820 386L747 522L715 446L765 346C774 322 772 297 756 273Z"/>
+    </g>
+  </g>
+</svg>
