@@ -3,6 +3,11 @@
 //! Chrome chặn trang `http://` gọi plugin ở `127.0.0.1`. File tạo ra mở trình
 //! duyệt bằng hồ sơ riêng và tắt kiểm tra đó, hồ sơ thường ngày không bị ảnh hưởng.
 //! Safari, Firefox không có tùy chọn này nên file chỉ mở trang như bình thường.
+//!
+//! Mac dùng gói `.app`, Windows dùng shortcut `.lnk` (file `.bat` không đặt được
+//! icon và hiện cửa sổ đen khi mở). Cả hai mang icon quả địa cầu, tạo bằng lệnh
+//! `tauri icon` từ `resources/web-launcher`: `web.svg` cho Windows, `web-mac.svg`
+//! cho Mac (có nền trắng, thiếu nền thì macOS tự thêm nền xám).
 
 use std::{
     fs,
@@ -11,7 +16,12 @@ use std::{
 
 use url::Url;
 
+#[cfg(not(windows))]
 const LAUNCH: &str = "Contents/MacOS/launch";
+#[cfg(not(windows))]
+const MAC_ICON: &[u8] = include_bytes!("../../resources/web-launcher/web.icns");
+#[cfg(windows)]
+const WINDOWS_ICON: &[u8] = include_bytes!("../../resources/web-launcher/web.ico");
 const CHROMIUM_OPTIONS: &str = "--no-first-run --disable-features=LocalNetworkAccessChecks";
 
 #[derive(Debug, PartialEq)]
@@ -82,8 +92,12 @@ const BROWSERS: &[Browser] = &[
 
 /// Các trình duyệt dùng được đang cài trên máy, Chrome đứng đầu nếu có.
 pub fn installed_browsers() -> Vec<&'static Browser> {
-    let mac = cfg!(target_os = "macos");
-    let roots: Vec<PathBuf> = if mac {
+    find_browsers(&install_roots(), cfg!(target_os = "macos"))
+}
+
+/// Các thư mục có thể cài trình duyệt.
+fn install_roots() -> Vec<PathBuf> {
+    if cfg!(target_os = "macos") {
         let home = dirs::home_dir().map(|home| home.join("Applications"));
         home.into_iter()
             .chain([PathBuf::from("/Applications")])
@@ -94,27 +108,33 @@ pub fn installed_browsers() -> Vec<&'static Browser> {
             .filter_map(std::env::var_os)
             .map(PathBuf::from)
             .collect()
-    };
-    find_browsers(&roots, mac)
+    }
 }
 
 fn find_browsers(roots: &[PathBuf], mac: bool) -> Vec<&'static Browser> {
     BROWSERS
         .iter()
-        .filter(|browser| {
-            roots.iter().any(|root| {
+        .filter(|browser| browser.find(roots, mac).is_some())
+        .collect()
+}
+
+impl Browser {
+    /// Đường dẫn trình duyệt đang cài trong các thư mục `roots`.
+    fn find(&self, roots: &[PathBuf], mac: bool) -> Option<PathBuf> {
+        roots
+            .iter()
+            .filter_map(|root| {
                 if mac {
-                    return root.join(format!("{}.app", browser.mac)).exists();
+                    return Some(root.join(format!("{}.app", self.mac)));
                 }
                 // Tách từng phần để test được cả trên Mac.
-                browser.windows.is_some_and(|exe| {
+                self.windows.map(|exe| {
                     exe.split('\\')
                         .fold(root.clone(), |path, part| path.join(part))
-                        .exists()
                 })
             })
-        })
-        .collect()
+            .find(|path| path.exists())
+    }
 }
 
 /// Địa chỉ trang web đã kiểm tra: chỉ gồm ký tự an toàn khi đặt vào lệnh.
@@ -132,7 +152,7 @@ impl WebAddress {
             || "Địa chỉ trang web không hợp lệ, ví dụ: http://192.168.1.123:8089".to_string();
         let url = Url::parse(input.trim()).map_err(|_| invalid())?;
         let host = url.host_str().ok_or_else(invalid)?;
-        // Địa chỉ được ghi thẳng vào file .bat và shell script nên phải chặn ký tự đặc biệt.
+        // Địa chỉ được ghi thẳng vào shell script và tham số shortcut nên phải chặn ký tự đặc biệt.
         let safe = |text: &str, extra: &str| {
             text.chars()
                 .all(|c| c.is_ascii_alphanumeric() || extra.contains(c))
@@ -158,35 +178,18 @@ impl WebAddress {
         })
     }
 
-    fn windows_bat(&self, browser: &Browser) -> String {
+    /// Tham số của shortcut Windows. `local_data` là thư mục LocalAppData.
+    #[cfg(any(windows, test))]
+    fn windows_arguments(&self, browser: &Browser, local_data: &str) -> String {
         let Self { url, id, .. } = self;
-        let Browser {
-            id: profile, name, ..
-        } = browser;
-        let exe = browser.windows.unwrap_or_default();
-        let options = if browser.chromium {
-            format!(r#"--user-data-dir="%LocalAppData%\vaone-{profile}\{id}" {CHROMIUM_OPTIONS} "#)
-        } else {
-            String::new()
-        };
-        [
-            "@echo off",
-            "setlocal",
-            &format!(r#"set "BROWSER=%ProgramFiles%\{exe}""#),
-            &format!(r#"if not exist "%BROWSER%" set "BROWSER=%ProgramFiles(x86)%\{exe}""#),
-            &format!(r#"if not exist "%BROWSER%" set "BROWSER=%LocalAppData%\{exe}""#),
-            r#"if not exist "%BROWSER%" goto notfound"#,
-            &format!(r#"start "" "%BROWSER%" {options}"{url}""#),
-            "exit /b 0",
-            ":notfound",
-            &format!("echo Khong tim thay {name} tren may nay."),
-            "pause",
-            "exit /b 1",
-            "",
-        ]
-        .join("\r\n")
+        if !browser.chromium {
+            return format!(r#""{url}""#);
+        }
+        let profile = browser.id;
+        format!(r#"--user-data-dir="{local_data}\vaone-{profile}\{id}" {CHROMIUM_OPTIONS} "{url}""#)
     }
 
+    #[cfg(not(windows))]
     fn mac_script(&self, browser: &Browser) -> String {
         let Self { url, id, .. } = self;
         let Browser {
@@ -210,8 +213,9 @@ impl WebAddress {
         )
     }
 
+    #[cfg(not(windows))]
     /// Các file trong gói `.app`.
-    fn mac_app(&self, browser: &Browser) -> [(&'static str, String); 2] {
+    fn mac_app(&self, browser: &Browser) -> [(&'static str, Vec<u8>); 3] {
         // Thiếu LSArchitecturePriority thì máy Apple Silicon đòi cài Rosetta.
         let plist = format!(
             r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -219,6 +223,7 @@ impl WebAddress {
 <plist version="1.0">
 <dict>
     <key>CFBundleExecutable</key><string>launch</string>
+    <key>CFBundleIconFile</key><string>web</string>
     <key>CFBundleIdentifier</key><string>com.congtyvacom.vaone-{}.{}</string>
     <key>CFBundleName</key><string>vaOne Web</string>
     <key>CFBundlePackageType</key><string>APPL</string>
@@ -230,36 +235,102 @@ impl WebAddress {
             browser.id, self.id
         );
         [
-            ("Contents/Info.plist", plist),
-            (LAUNCH, self.mac_script(browser)),
+            ("Contents/Info.plist", plist.into_bytes()),
+            ("Contents/Resources/web.icns", MAC_ICON.to_vec()),
+            (LAUNCH, self.mac_script(browser).into_bytes()),
         ]
     }
 }
 
-/// Ghi vào `dir` file chạy cho Mac (`.app`) hoặc Windows (`.bat`), trả về đường dẫn.
+/// Ghi vào `dir` file chạy cho hệ điều hành đang dùng: `.app` trên Mac,
+/// `.lnk` trên Windows. Trả về đường dẫn.
 pub fn create(
     dir: &Path,
     app_name: &str,
     address: &WebAddress,
     browser: &Browser,
-    mac: bool,
 ) -> Result<PathBuf, String> {
-    let extension = if mac { "app" } else { "bat" };
-    let path = dir.join(format!(
-        "{app_name} {} ({}).{extension}",
-        address.id, browser.name
-    ));
-    if mac {
-        write_app(&path, address, browser)
-    } else {
-        fs::write(&path, address.windows_bat(browser))
-    }
-    .map_err(|e| format!("Không tạo được file {}: {e}", path.display()))?;
+    let name = format!("{app_name} {} ({})", address.id, browser.name);
+    #[cfg(windows)]
+    let (path, result) = {
+        let path = dir.join(format!("{name}.lnk"));
+        let result = write_shortcut(&path, address, browser);
+        if result.is_ok() {
+            // Bản cũ tạo file .bat cùng tên, để lại thì Desktop có hai icon.
+            let _ = fs::remove_file(dir.join(format!("{name}.bat")));
+        }
+        (path, result)
+    };
+    #[cfg(not(windows))]
+    let (path, result) = {
+        let path = dir.join(format!("{name}.app"));
+        let result = write_app(&path, address, browser);
+        (path, result)
+    };
+    result.map_err(|e| format!("Không tạo được file {}: {e}", path.display()))?;
     Ok(path)
 }
 
+#[cfg(windows)]
+fn write_shortcut(path: &Path, address: &WebAddress, browser: &Browser) -> Result<(), String> {
+    let exe = browser
+        .find(&install_roots(), false)
+        .ok_or_else(|| format!("không tìm thấy {}", browser.name))?;
+    let local_data = dirs::data_local_dir().ok_or("không tìm thấy thư mục LocalAppData")?;
+
+    // Shortcut chỉ trỏ tới file icon nên icon phải nằm ở chỗ cố định trên máy.
+    let icon_dir = local_data.join("vaone-web");
+    let icon = icon_dir.join("web.ico");
+    fs::create_dir_all(&icon_dir)
+        .and_then(|()| fs::write(&icon, WINDOWS_ICON))
+        .map_err(|e| e.to_string())?;
+
+    let arguments = address.windows_arguments(browser, &local_data.to_string_lossy());
+    save_shortcut(path, &exe, &arguments, &icon).map_err(|e| e.to_string())
+}
+
+#[cfg(windows)]
+fn save_shortcut(
+    path: &Path,
+    exe: &Path,
+    arguments: &str,
+    icon: &Path,
+) -> windows::core::Result<()> {
+    use windows::{
+        core::{Interface, HSTRING},
+        Win32::{
+            System::Com::{
+                CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile,
+                CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+            },
+            UI::Shell::{IShellLinkW, ShellLink},
+        },
+    };
+
+    // SAFETY: các chuỗi HSTRING sống hết lời gọi; đối tượng COM được giải phóng
+    // trong closure, trước CoUninitialize.
+    unsafe {
+        // Lỗi ở đây nghĩa là luồng đã khởi tạo COM kiểu khác, vẫn dùng được.
+        let initialized = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+        let result = (|| {
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+            link.SetPath(&HSTRING::from(exe))?;
+            link.SetArguments(&HSTRING::from(arguments))?;
+            link.SetIconLocation(&HSTRING::from(icon), 0)?;
+            link.cast::<IPersistFile>()?
+                .Save(&HSTRING::from(path), true)
+        })();
+        if initialized {
+            CoUninitialize();
+        }
+        result
+    }
+}
+
+#[cfg(not(windows))]
 fn write_app(app: &Path, address: &WebAddress, browser: &Browser) -> std::io::Result<()> {
     fs::create_dir_all(app.join("Contents/MacOS"))?;
+    fs::create_dir_all(app.join("Contents/Resources"))?;
     for (path, content) in address.mac_app(browser) {
         fs::write(app.join(path), content)?;
     }
@@ -268,7 +339,8 @@ fn write_app(app: &Path, address: &WebAddress, browser: &Browser) -> std::io::Re
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(app.join(LAUNCH), fs::Permissions::from_mode(0o755))?;
     }
-    Ok(())
+    // Ghi đè gói cũ thì Finder chỉ đọc lại icon khi ngày sửa của gói thay đổi.
+    fs::File::open(app)?.set_modified(std::time::SystemTime::now())
 }
 
 #[cfg(test)]
@@ -319,46 +391,73 @@ mod tests {
     }
 
     #[test]
-    fn creates_file_for_each_system_and_browser() {
+    fn windows_shortcut_opens_page_with_right_options() {
+        let address = WebAddress::parse("http://10.0.0.5:8089").unwrap();
+        for browser in BROWSERS {
+            let arguments = address.windows_arguments(browser, r"C:\Users\Kế Toán\AppData\Local");
+            assert!(arguments.ends_with("\"http://10.0.0.5:8089/\""));
+            assert_options(&arguments, browser);
+            if browser.chromium {
+                // Đổi đường dẫn hồ sơ là người dùng phải đăng nhập lại.
+                assert!(arguments.contains(&format!(
+                    r#"--user-data-dir="C:\Users\Kế Toán\AppData\Local\vaone-{}\10.0.0.5-8089""#,
+                    browser.id
+                )));
+            }
+        }
+    }
+
+    /// Safari, Firefox không hiểu các tùy chọn này.
+    fn assert_options(text: &str, browser: &Browser) {
+        for option in ["--user-data-dir", "--disable-features"] {
+            assert_eq!(text.contains(option), browser.chromium, "{text}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn saves_windows_shortcut() {
+        let dir = std::env::temp_dir().join(format!("vaone-launcher-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let link = dir.join("vaShop.lnk");
+        // Tạo lại lần hai phải ghi đè được.
+        for _ in 0..2 {
+            let exe = Path::new(r"C:\Windows\explorer.exe");
+            save_shortcut(&link, exe, "\"http://10.0.0.5:8089/\"", exe).unwrap();
+            assert!(link.exists());
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn creates_mac_app_for_each_browser() {
+        use std::os::unix::fs::PermissionsExt;
+
         let dir = std::env::temp_dir().join(format!("vaone-launcher-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
         let address = WebAddress::parse("http://10.0.0.5:8089").unwrap();
 
         for browser in BROWSERS {
-            let name = format!("vaShop 10.0.0.5-8089 ({})", browser.name);
-            let app = dir.join(format!("{name}.app"));
-            let bat = dir.join(format!("{name}.bat"));
+            let app = dir.join(format!("vaShop 10.0.0.5-8089 ({}).app", browser.name));
             // Tạo lại lần hai phải ghi đè được.
             for _ in 0..2 {
-                assert_eq!(
-                    create(&dir, "vaShop", &address, browser, true).unwrap(),
-                    app
-                );
-                assert_eq!(
-                    create(&dir, "vaShop", &address, browser, false).unwrap(),
-                    bat
-                );
+                assert_eq!(create(&dir, "vaShop", &address, browser).unwrap(), app);
             }
 
             let script = fs::read_to_string(app.join(LAUNCH)).unwrap();
-            let bat = fs::read_to_string(bat).unwrap();
             assert!(script.contains(browser.mac));
-            assert!(bat.contains(browser.windows.unwrap_or_default()));
-            for text in [&script, &bat] {
-                assert!(text.contains("\"http://10.0.0.5:8089/\""));
-                // Safari, Firefox không hiểu các tùy chọn này.
-                for option in ["--user-data-dir", "--disable-features"] {
-                    assert_eq!(text.contains(option), browser.chromium, "{text}");
-                }
-            }
-            assert!(bat.is_ascii());
-            assert_eq!(bat.matches('\n').count(), bat.matches("\r\n").count());
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let mode = fs::metadata(app.join(LAUNCH)).unwrap().permissions().mode();
-                assert_eq!(mode & 0o777, 0o755);
-            }
+            assert!(script.contains("\"http://10.0.0.5:8089/\""));
+            assert_options(&script, browser);
+            let mode = fs::metadata(app.join(LAUNCH)).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o755);
+
+            let plist = fs::read_to_string(app.join("Contents/Info.plist")).unwrap();
+            assert!(plist.contains("<key>CFBundleIconFile</key><string>web</string>"));
+            assert_eq!(
+                fs::read(app.join("Contents/Resources/web.icns")).unwrap(),
+                MAC_ICON
+            );
         }
         fs::remove_dir_all(&dir).unwrap();
     }

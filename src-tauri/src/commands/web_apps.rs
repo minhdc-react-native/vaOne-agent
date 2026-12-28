@@ -170,8 +170,7 @@ pub async fn create_chrome_launcher(
             .find(|b| b.id == browser_id)
             .ok_or("Không tìm thấy trình duyệt đã chọn trên máy này")?;
         let desktop = dirs::desktop_dir().ok_or("Không tìm thấy thư mục Desktop")?;
-        let path =
-            chrome_launcher::create(&desktop, &app_name, &address, browser, cfg!(target_os = "macos"))?;
+        let path = chrome_launcher::create(&desktop, &app_name, &address, browser)?;
         db.save_web_origin(&url_api, &address.origin)
             .map_err(|e| e.to_string())?;
         web_sync::reload_custom_origins(&db);

@@ -68,3 +68,12 @@ keyring = "3"
 async-trait = "0.1"
 tokio-util = { version = "0.7", features = ["rt"] }
 urlencoding = "2.1"
+
+# Cùng version với printer-core (không build thêm bản khác).
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }

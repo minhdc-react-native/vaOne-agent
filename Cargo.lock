@@ -7173,6 +7173,7 @@ dependencies = [
  "urlencoding",
  "uuid",
  "vaone-tax-sync",
+ "windows",
  "zstd",
 ]
 
