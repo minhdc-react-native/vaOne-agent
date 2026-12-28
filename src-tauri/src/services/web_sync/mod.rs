@@ -12,7 +12,7 @@ pub mod hub;
 #[cfg(test)]
 mod tests;
 
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, RwLock};
 
 use axum::{
     extract::ws::{Message, WebSocket, WebSocketUpgrade},
@@ -48,6 +48,25 @@ const WEB_ORIGINS: &[&str] = &["https://web.vashop.vn"];
 /// Trang web dev, chỉ bản debug của tray cho phép: http không mã hóa nên có thể
 /// bị chèn mã trên đường truyền, không được mở cho máy khách hàng.
 const DEV_WEB_ORIGINS: &[&str] = &["http://118.71.49.147:8089"];
+
+/// Trang web `http://` cài riêng mà người dùng tự khai báo trong tài khoản,
+/// cho phép ở mọi bản. Hết tài khoản dùng đường dẫn API đó thì tự bỏ.
+static CUSTOM_ORIGINS: RwLock<Vec<String>> = RwLock::new(Vec::new());
+
+/// Đọc lại các trang web cài riêng: khi khởi động và khi tài khoản đổi.
+pub fn reload_custom_origins(db: &Database) {
+    // Không đọc được thì không cho trang nào, an toàn hơn giữ danh sách cũ.
+    let origins = db.active_web_origins().unwrap_or_else(|e| {
+        eprintln!("[web-sync] Không đọc được danh sách trang web cài riêng: {e}");
+        Vec::new()
+    });
+    *CUSTOM_ORIGINS.write().unwrap_or_else(|e| e.into_inner()) = origins;
+}
+
+fn is_custom_origin(origin: &str) -> bool {
+    let origins = CUSTOM_ORIGINS.read().unwrap_or_else(|e| e.into_inner());
+    origins.iter().any(|o| o == origin)
+}
 
 /// Số hóa đơn tối đa web lấy trong một lần.
 const MAX_PULL: usize = 100;
@@ -148,7 +167,7 @@ pub fn router() -> Router {
 }
 
 pub(crate) fn origin_allowed(origin: &str) -> bool {
-    if WEB_ORIGINS.contains(&origin) {
+    if WEB_ORIGINS.contains(&origin) || is_custom_origin(origin) {
         return true;
     }
     // Bản dev của tray cho phép thêm trang web dev và web chạy bằng Vite trên máy lập trình.

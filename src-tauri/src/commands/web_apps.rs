@@ -9,6 +9,7 @@ use vaone_tax_sync::{
 };
 
 use crate::commands::system::run_blocking;
+use crate::services::chrome_launcher::{self, WebAddress};
 use crate::services::web_sync::{self, hub::WebApp, internal, tray_session, ApiError};
 
 #[derive(Serialize)]
@@ -112,4 +113,75 @@ pub async fn sync_invoices_via_web(
     tray_session(&app, tax_code, store_code)
         .sync_via_web(keys)
         .await
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChromeLauncher {
+    /// Tên file vừa tạo trên Desktop.
+    file: String,
+    /// Trang web đã kết nối được chưa; chưa thì cần lưu tài khoản với đường dẫn API này.
+    origin_allowed: bool,
+}
+
+#[derive(Serialize)]
+pub struct BrowserView {
+    id: &'static str,
+    name: &'static str,
+    /// false: chưa chắc trang mở bằng trình duyệt này kết nối được plugin.
+    connects: bool,
+}
+
+/// Các trình duyệt đang cài mà tạo được file mở web, ưu tiên Chrome.
+#[tauri::command]
+pub async fn get_launcher_browsers() -> Result<Vec<BrowserView>, String> {
+    run_blocking(|| {
+        Ok(chrome_launcher::installed_browsers()
+            .into_iter()
+            .map(|b| BrowserView {
+                id: b.id,
+                name: b.name,
+                // Safari không chặn trang http:// gọi plugin (đã thử với Safari 27).
+                connects: b.chromium || b.id == "safari",
+            })
+            .collect())
+    })
+    .await
+}
+
+/// Tạo trên Desktop file mở trình duyệt vào trang web `http://` cài riêng,
+/// đúng loại cho hệ điều hành đang chạy plugin, và cho trang đó kết nối.
+#[tauri::command]
+pub async fn create_chrome_launcher(
+    web_url: String,
+    url_api: String,
+    app_name: String,
+    browser_id: String,
+    db: State<'_, Database>,
+) -> Result<ChromeLauncher, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        if app_name.is_empty() || !app_name.chars().all(|c| c.is_ascii_alphanumeric()) {
+            return Err("Tên ứng dụng không hợp lệ".to_string());
+        }
+        let address = WebAddress::parse(&web_url)?;
+        let browser = chrome_launcher::installed_browsers()
+            .into_iter()
+            .find(|b| b.id == browser_id)
+            .ok_or("Không tìm thấy trình duyệt đã chọn trên máy này")?;
+        let desktop = dirs::desktop_dir().ok_or("Không tìm thấy thư mục Desktop")?;
+        let path =
+            chrome_launcher::create(&desktop, &app_name, &address, browser, cfg!(target_os = "macos"))?;
+        db.save_web_origin(&url_api, &address.origin)
+            .map_err(|e| e.to_string())?;
+        web_sync::reload_custom_origins(&db);
+        Ok(ChromeLauncher {
+            file: path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            origin_allowed: web_sync::origin_allowed(&address.origin),
+        })
+    })
+    .await
 }

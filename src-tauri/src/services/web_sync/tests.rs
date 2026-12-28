@@ -94,6 +94,36 @@ fn dev_web_origin_only_in_debug_build() {
 }
 
 #[test]
+fn declared_web_origin_allowed_while_account_uses_it() {
+    let f = fixture(false);
+    let db = &f.session.db;
+    let set_api = |url: Option<&str>| {
+        db.connect()
+            .unwrap()
+            .execute("UPDATE tax_accounts SET url_api = ?1", (url,))
+            .unwrap();
+        reload_custom_origins(db);
+    };
+    db.save_web_origin("http://10.9.8.7:30333", "http://10.9.8.7:8089")
+        .unwrap();
+
+    set_api(None);
+    assert!(!origin_allowed("http://10.9.8.7:8089"));
+    set_api(Some("http://10.9.8.7:30333/"));
+    assert!(origin_allowed("http://10.9.8.7:8089"));
+    for origin in [
+        "http://10.9.8.7",
+        "http://10.9.8.7:30333",
+        "https://10.9.8.7:8089",
+        "http://10.9.8.7:8089.evil.com",
+    ] {
+        assert!(!origin_allowed(origin), "{origin}");
+    }
+    set_api(None);
+    assert!(!origin_allowed("http://10.9.8.7:8089"));
+}
+
+#[test]
 fn manual_sync_pulls_then_marks() {
     let f = fixture(false);
     let s = &f.session;

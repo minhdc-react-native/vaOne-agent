@@ -34,6 +34,7 @@ pub async fn get_tax_accounts(
 
 /// Tài khoản đã lưu xong nên lỗi ở đây chỉ ghi log.
 async fn follow_accounts(manager: &TaxSyncWorkerManager, db: &Database) {
+    web_sync::reload_custom_origins(db);
     if let Err(e) = manager.follow_accounts(db).await {
         eprintln!("[tax-sync] Không cập nhật được trạng thái dịch vụ: {e}");
     }

@@ -1,6 +1,6 @@
 //! Cấu hình tốc độ đồng bộ, người dùng chỉnh được trong trang "Cài đặt".
 
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -11,6 +11,12 @@ use crate::database::{db_error, Database};
 use crate::error::{Result, TaxSyncError};
 
 const SETTINGS_KEY: &str = "sync_settings";
+/// Trang web cài riêng theo đường dẫn API: `{ "http://api": "http://web" }`.
+const WEB_ORIGINS_KEY: &str = "web_origins";
+
+fn api_key(url_api: &str) -> &str {
+    url_api.trim().trim_end_matches('/')
+}
 
 /// Số hóa đơn tối thiểu đọc từ SQLite cho mỗi lượt đẩy của một tài khoản.
 const UPLOAD_FETCH_SIZE: u32 = 100;
@@ -133,19 +139,67 @@ impl SyncSettings {
 }
 
 impl Database {
-    /// Đọc cấu hình đồng bộ; chưa lưu lần nào thì trả giá trị mặc định.
-    pub fn load_sync_settings(&self) -> Result<SyncSettings> {
-        let raw: Option<String> = self
-            .connect()?
+    fn load_setting(&self, key: &str) -> Result<Option<String>> {
+        self.connect()?
             .query_row(
                 "SELECT value FROM app_settings WHERE key = ?1",
-                params![SETTINGS_KEY],
+                params![key],
                 |row| row.get(0),
             )
             .optional()
-            .map_err(db_error)?;
+            .map_err(db_error)
+    }
 
-        match raw {
+    fn save_setting(&self, key: &str, value: &str) -> Result<()> {
+        self.connect()?
+            .execute(
+                "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![key, value],
+            )
+            .map_err(db_error)?;
+        Ok(())
+    }
+
+    fn web_origins(&self) -> Result<BTreeMap<String, String>> {
+        match self.load_setting(WEB_ORIGINS_KEY)? {
+            Some(raw) => {
+                serde_json::from_str(&raw).map_err(|e| TaxSyncError::InvalidConfig(e.to_string()))
+            }
+            None => Ok(BTreeMap::new()),
+        }
+    }
+
+    /// Ghi origin trang web của một đường dẫn API, thay origin cũ nếu có.
+    pub fn save_web_origin(&self, url_api: &str, origin: &str) -> Result<()> {
+        let mut origins = self.web_origins()?;
+        origins.insert(api_key(url_api).to_string(), origin.to_string());
+        let raw = serde_json::to_string(&origins)
+            .map_err(|e| TaxSyncError::InvalidConfig(e.to_string()))?;
+        self.save_setting(WEB_ORIGINS_KEY, &raw)
+    }
+
+    /// Origin các trang web cài riêng mà vẫn còn tài khoản khai báo đường dẫn API.
+    pub fn active_web_origins(&self) -> Result<Vec<String>> {
+        let origins = self.web_origins()?;
+        if origins.is_empty() {
+            return Ok(Vec::new());
+        }
+        let accounts = self.get_tax_accounts()?;
+        Ok(origins
+            .into_iter()
+            .filter(|(api, _)| {
+                accounts
+                    .iter()
+                    .any(|a| a.url_api.as_deref().is_some_and(|url| api_key(url) == api))
+            })
+            .map(|(_, origin)| origin)
+            .collect())
+    }
+
+    /// Đọc cấu hình đồng bộ; chưa lưu lần nào thì trả giá trị mặc định.
+    pub fn load_sync_settings(&self) -> Result<SyncSettings> {
+        match self.load_setting(SETTINGS_KEY)? {
             Some(raw) => serde_json::from_str::<SyncSettings>(&raw)
                 .map(|settings| settings.clamped())
                 .map_err(|e| TaxSyncError::InvalidConfig(e.to_string())),
@@ -157,16 +211,7 @@ impl Database {
         settings.validate()?;
         let raw = serde_json::to_string(settings)
             .map_err(|e| TaxSyncError::InvalidConfig(e.to_string()))?;
-
-        self.connect()?
-            .execute(
-                "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                params![SETTINGS_KEY, raw],
-            )
-            .map_err(db_error)?;
-
-        Ok(())
+        self.save_setting(SETTINGS_KEY, &raw)
     }
 }
 
@@ -237,6 +282,28 @@ mod tests {
         settings.upload_batch_size = 0;
         assert!(db.save_sync_settings(&settings).is_err());
 
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn web_origin_follows_accounts() {
+        let dir = std::env::temp_dir().join(format!("vaone-origins-{}", uuid::Uuid::new_v4()));
+        let db = Database::new(dir.join("test.sqlite3")).unwrap();
+        let run = |sql: &str| db.connect().unwrap().execute(sql, []).unwrap();
+
+        db.save_web_origin("http://api:1/", "http://web:1").unwrap();
+        assert!(db.active_web_origins().unwrap().is_empty());
+
+        run("INSERT INTO tax_accounts (tax_code, username, password_key, start_date, url_api)
+             VALUES ('1', 'u', 'k', '2026-12-01', ' http://api:1 ')");
+        assert_eq!(db.active_web_origins().unwrap(), ["http://web:1"]);
+
+        // Đổi địa chỉ web thì địa chỉ cũ hết hiệu lực.
+        db.save_web_origin("http://api:1", "http://web:2").unwrap();
+        assert_eq!(db.active_web_origins().unwrap(), ["http://web:2"]);
+
+        run("UPDATE tax_accounts SET url_api = NULL");
+        assert!(db.active_web_origins().unwrap().is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

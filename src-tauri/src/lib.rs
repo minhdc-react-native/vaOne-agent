@@ -194,6 +194,7 @@ pub fn run() {
             let invoice_db_manager = InvoiceDatabaseManager::new(app_data_dir.join("invoices"));
 
             services::other_invoice::web_receive::load_history(&db);
+            services::web_sync::reload_custom_origins(&db);
             app.manage(db.clone());
             app.manage(invoice_db_manager);
 
@@ -305,7 +306,9 @@ pub fn run() {
             commands::web_apps::get_web_apps,
             commands::web_apps::get_unsynced_invoices,
             commands::web_apps::get_unsynced_keys,
-            commands::web_apps::sync_invoices_via_web
+            commands::web_apps::sync_invoices_via_web,
+            commands::web_apps::get_launcher_browsers,
+            commands::web_apps::create_chrome_launcher
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

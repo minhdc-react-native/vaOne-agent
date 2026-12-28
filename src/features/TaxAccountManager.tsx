@@ -4,6 +4,7 @@ import {
     Building2,
     CalendarSearch,
     Check,
+    FileDown,
     History,
     KeyRound,
     List,
@@ -39,6 +40,7 @@ import { BusinessInfo } from "./BusinessInfo";
 import { KEY_TAX_ACCOUNT_SCROLL_TOP } from "../pages/TaxConfig";
 import { useAppStore } from "../stores/app.store";
 import { invoke } from "@tauri-apps/api/core";
+import { createChromeLauncher } from "../service/chromeLauncher";
 // Chiều cao cố định, phải khớp với style của từng dòng (cuộn ảo dựa vào số này).
 const ROW_HEIGHT = 88;
 type AuthStatus = "pending" | "authenticated" | "failed";
@@ -962,16 +964,30 @@ export default function TaxAccountManager({ isRunning }: ITaxAccountManager) {
                                     </div> : <div />}
                             </div>
 
-                            <Input
-                                label="Đường dẫn (API) truy cập (cài riêng mới phải nhập)"
-                                placeholder={"ví dụ: http://192.168.1.123:9999"}
-                                sizeInput="xs"
-                                labelPosition="border"
-                                value={form.url_api ?? ""}
-                                onChange={(e) =>
-                                    updateField("url_api", e.target.value)
-                                }
-                            />
+                            <div className="flex items-center gap-1">
+                                <Input
+                                    label="Đường dẫn (API) truy cập (cài riêng mới phải nhập)"
+                                    placeholder={"ví dụ: http://192.168.1.123:9999"}
+                                    sizeInput="xs"
+                                    labelPosition="border"
+                                    value={form.url_api ?? ""}
+                                    onChange={(e) =>
+                                        updateField("url_api", e.target.value)
+                                    }
+                                />
+                                {/* Chỉ trang http:// mới bị Chrome chặn kết nối tới plugin. */}
+                                {/^\s*http:\/\//i.test(form.url_api ?? "") && (
+                                    <Tooltip title="Tạo file mở web trên Desktop">
+                                        <Button
+                                            variant="secondary"
+                                            icon={<FileDown size={15} />}
+                                            iconOnly
+                                            aria-label="Tạo file mở web trên Desktop"
+                                            onClick={() => createChromeLauncher(form.url_api ?? "", form.type_app)}
+                                        />
+                                    </Tooltip>
+                                )}
+                            </div>
                         </div>
 
                         {/* Error */}
