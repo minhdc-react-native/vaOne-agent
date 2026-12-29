@@ -130,6 +130,10 @@ pub fn render_image(
         return Ok(());
     }
 
+    if src.starts_with(crate::qr::MATRIX_PREFIX) {
+        return crate::qr::render_matrix(ops, element, page_height, src);
+    }
+
     let image = match load_raw_image(src) {
         Ok(img) => img,
         Err(e) => {

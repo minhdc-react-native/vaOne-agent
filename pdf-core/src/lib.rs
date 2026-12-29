@@ -8,6 +8,7 @@ pub mod binder;
 pub mod border;
 pub mod fonts;
 pub mod image;
+pub mod qr;
 pub mod layout;
 pub mod pagination;
 pub mod state;

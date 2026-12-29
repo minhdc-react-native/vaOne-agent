@@ -130,7 +130,7 @@ pub enum Element {
     #[serde(rename = "circle")]
     Circle(LRCElement),
 
-    #[serde(rename = "image")]
+    #[serde(rename = "image", alias = "qrcode")]
     Image(LRCElement),
 
     #[serde(rename = "grid")]

@@ -10,6 +10,12 @@ use serde_json::Value;
 
 use pdf_core::renderer::render_bytes;
 
+/// Additive capability check: prevent an older binary silently treating QR modules as a broken image.
+#[no_mangle]
+pub extern "C" fn supports_qr_matrix_v1() -> c_int {
+    1
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn render_pdf(
     reports_json: *const c_char,
