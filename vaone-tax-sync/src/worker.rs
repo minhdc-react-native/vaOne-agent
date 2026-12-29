@@ -1065,8 +1065,17 @@ impl TaxSyncWorker {
             return Ok(None);
         }
 
+        // Bản cũ lưu mã đơn vị của vaOne vào org_unit_id thay vì UUID. Làm mới
+        // token không trả đơn vị nên phải đăng nhập lại để lấy đúng UUID.
+        let needs_login = account.type_app == "vaOne"
+            && !account
+                .org_unit_id
+                .as_deref()
+                .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok());
+
         // Token ứng dụng còn hạn thì sử dụng lại.
-        if let (Some(token), Some(expires_at)) = (
+        if let (false, Some(token), Some(expires_at)) = (
+            needs_login,
             account.app_token.as_deref(),
             account.app_token_expires_at.as_deref(),
         ) {
@@ -1115,7 +1124,7 @@ impl TaxSyncWorker {
                 if let Some(refresh_token) = account
                     .app_refresh_token
                     .as_deref()
-                    .filter(|token| !token.trim().is_empty())
+                    .filter(|token| !needs_login && !token.trim().is_empty())
                 {
                     let type_app = TypeApp::try_from(account.type_app.as_str())?;
                     match self
@@ -1128,7 +1137,12 @@ impl TaxSyncWorker {
                         )
                         .await
                     {
-                        Ok(token) => token,
+                        // Làm mới token không trả tenant và đơn vị: giữ giá trị đã lưu.
+                        Ok(token) => ApplicationLoginResponse {
+                            tenant_id: account.tenant_id.clone(),
+                            org_unit_id: account.org_unit_id.clone(),
+                            ..token
+                        },
                         Err(error) => {
                             eprintln!(
                                 "[tax-sync] Refresh app token failed, will login again: \

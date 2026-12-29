@@ -17,8 +17,11 @@ const CAPTCHA_URL: &str = "https://hoadondientu.gdt.gov.vn/api/captcha";
 const LOGIN_URL: &str = "https://hoadondientu.gdt.gov.vn/api/security-taxpayer/authenticate";
 const PROFILE_URL: &str = "https://hoadondientu.gdt.gov.vn/api/security-taxpayer/profile";
 
+const VAONE_URL: &str = "https://web.vaone.vn";
+const VAONE_LOGOUT_PATH: &str = "/api/account/logout";
 const VASHOP_URL: &str = "https://web.vashop.vn";
-const VASHOP_IMPORT_PATH: &str = "/api/app/tax-department/import-tax-department-data";
+/// Đường dẫn nhập hóa đơn, vaOne và vaShop dùng giống nhau.
+const TAX_IMPORT_PATH: &str = "/api/app/tax-department/import-tax-department-data";
 const VASHOP_LOGOUT_PATH: &str = "/api/app/user/logout";
 
 /// Địa chỉ gốc của ứng dụng: lấy `url_api` nếu có khai báo, bỏ dấu `/` thừa ở cuối.
@@ -534,7 +537,7 @@ impl TaxAuthService {
         type_app: &TypeApp,
     ) -> Result<ApplicationLoginResponse> {
         let default_url: &str = match type_app {
-            TypeApp::VaOne => "http://10.8.0.146:30334",
+            TypeApp::VaOne => VAONE_URL,
             TypeApp::VaShop => VASHOP_URL,
             _ => unreachable!(),
         };
@@ -649,16 +652,12 @@ impl TaxAuthService {
             ));
         }
 
+        // UUID của đơn vị đang chọn: vaOne cần giá trị này ở header `__orgid`,
+        // còn `org_unit` chỉ là mã đơn vị.
+        let mut org_unit_id = None;
+
         let org_units: Option<Vec<VaOnlineOrgUnit>> = match type_app {
             TypeApp::VaOne => {
-                let default_url = "http://10.8.0.146:30334";
-
-                let base_url = account
-                    .url_api
-                    .as_deref()
-                    .filter(|url| !url.trim().is_empty())
-                    .unwrap_or(default_url);
-
                 let units_url = format!("{base_url}/api/app/org-unit/my-list");
 
                 let response = self
@@ -685,6 +684,16 @@ impl TaxAuthService {
                         "Dữ liệu danh sách đơn vị không hợp lệ: {e}"
                     ))
                 })?;
+
+                org_unit_id = units
+                    .iter()
+                    .find(|unit| {
+                        !org_unit.is_empty()
+                            && unit.get("code").and_then(Value::as_str).map(str::trim)
+                                == Some(org_unit)
+                    })
+                    .and_then(|unit| unit.get("id").and_then(Value::as_str))
+                    .map(str::to_string);
 
                 let items: Vec<VaOnlineOrgUnit> = units
                     .into_iter()
@@ -714,13 +723,11 @@ impl TaxAuthService {
 
         let org_units: Vec<VaOnlineOrgUnit> = org_units.unwrap_or_default();
 
-        let unit = org_units.iter().find(|unit| unit.id == org_unit);
-
         Ok(ApplicationLoginResponse {
             org_unit: Some(org_unit.to_string()),
             year: Some(get_current_year()),
             lang: Some("vi".to_string()),
-            org_unit_id: unit.map(|unit| unit.id.clone()),
+            org_unit_id,
             tenant_id: Some(tenant.tenant_id.as_deref().unwrap_or("").to_string()),
             access_token: token.access_token,
             expires_in: Some(token.expires_in),
@@ -739,7 +746,7 @@ impl TaxAuthService {
         url_api: &Option<String>,
     ) -> Result<ApplicationLoginResponse> {
         let default_url: &str = match type_app {
-            TypeApp::VaOne => "http://10.8.0.146:30334",
+            TypeApp::VaOne => VAONE_URL,
             TypeApp::VaShop => VASHOP_URL,
             _ => unreachable!(),
         };
@@ -852,9 +859,11 @@ impl TaxAuthService {
             .filter(|url| !url.trim().is_empty());
 
         let url: String = match type_app {
-            TypeApp::VaOne => url_api.unwrap_or("http://10.8.0.146:30334").to_string(),
+            TypeApp::VaOne => {
+                format!("{}{TAX_IMPORT_PATH}", app_base_url(url_api, VAONE_URL))
+            }
             TypeApp::VaShop => {
-                format!("{}{VASHOP_IMPORT_PATH}", app_base_url(url_api, VASHOP_URL))
+                format!("{}{TAX_IMPORT_PATH}", app_base_url(url_api, VASHOP_URL))
             }
             TypeApp::VaOnline => url_api.map(str::to_string).unwrap_or_else(|| {
                 format!(
@@ -888,10 +897,13 @@ impl TaxAuthService {
             }
             TypeApp::VaOne => {
                 request = request.bearer_auth(&token.access_token);
-                if let Some(org_unit_id) = &token.org_unit_id {
-                    request = request.header("__orgid", org_unit_id);
-                }
-
+                let org_unit_id = token.org_unit_id.as_deref().ok_or_else(|| {
+                    TaxSyncError::InvalidConfig(
+                        "Không tìm thấy đơn vị dữ liệu trên vaOne, vui lòng chọn lại đơn vị"
+                            .to_string(),
+                    )
+                })?;
+                request = request.header("__orgid", org_unit_id);
                 request = request.header("__tenant", tenant_id);
             }
             TypeApp::VaShop => {
@@ -1010,9 +1022,7 @@ impl TaxAuthService {
             .filter(|url| !url.trim().is_empty());
 
         let logout_url = match account.type_app.as_str() {
-            "vaOne" => url_api
-                .unwrap_or("http://10.8.0.146:30334/api/account/logout")
-                .to_string(),
+            "vaOne" => format!("{}{VAONE_LOGOUT_PATH}", app_base_url(url_api, VAONE_URL)),
             "vaShop" => format!("{}{VASHOP_LOGOUT_PATH}", app_base_url(url_api, VASHOP_URL)),
             _ => unreachable!(),
         };
@@ -1105,7 +1115,7 @@ mod tests {
                     (200, r#"{"success":true,"tenantId":"t1"}"#)
                 }
                 "/connect/token" => (200, TOKEN),
-                VASHOP_IMPORT_PATH => (200, "{}"),
+                TAX_IMPORT_PATH => (200, "{}"),
                 VASHOP_LOGOUT_PATH => (200, ""),
                 _ => (400, ""),
             };
@@ -1177,11 +1187,65 @@ mod tests {
                     "get /api/abp/multi-tenancy/tenants/by-name/shop01 http/1.1".to_string(),
                     "post /connect/token http/1.1".to_string(),
                     "post /connect/token http/1.1".to_string(),
-                    format!("post {VASHOP_IMPORT_PATH} http/1.1"),
+                    format!("post {TAX_IMPORT_PATH} http/1.1"),
                     format!("get {VASHOP_LOGOUT_PATH} http/1.1"),
                 ],
                 "{url}"
             );
         }
+    }
+
+    /// vaOne: hóa đơn gửi đúng API nhập kèm UUID của đơn vị, không phải mã đơn vị.
+    #[tokio::test]
+    async fn vaone_upload_uses_import_api_and_unit_uuid() {
+        const UNIT: &str = "3a1b0c5e-0000-4000-8000-000000000001";
+        let uploads = Arc::new(Mutex::new(Vec::new()));
+        let log = uploads.clone();
+        let url = crate::test_http::serve(move |head| {
+            let path = head.split(' ').nth(1).unwrap();
+            match path {
+                "/api/abp/multi-tenancy/tenants/by-name/shop01" => {
+                    (200, r#"{"success":true,"tenantId":"t1"}"#)
+                }
+                "/connect/token" => (200, TOKEN),
+                "/api/app/org-unit/my-list" => (
+                    200,
+                    r#"[{"id":"3a1b0c5e-0000-4000-8000-000000000001","code":"VP","name":"Van phong","taxCode":"0100000001"}]"#,
+                ),
+                TAX_IMPORT_PATH => {
+                    log.lock().unwrap().push(head.to_string());
+                    (200, r#"{"inserted":1,"updated":0}"#)
+                }
+                VAONE_LOGOUT_PATH => (200, ""),
+                _ => (400, ""),
+            }
+        });
+        let auth = TaxAuthService::new().unwrap();
+        let mut account = account(&url);
+        account.type_app = "vaOne".into();
+        account.org_unit = Some("VP".into());
+
+        let mut token = auth
+            .check_application_login(&account, "pass", &TypeApp::VaOne)
+            .await
+            .unwrap();
+        assert_eq!(token.org_unit_id.as_deref(), Some(UNIT));
+        // Giao diện vẫn chọn đơn vị theo mã.
+        assert_eq!(token.org_units[0].id, "VP");
+
+        let data = serde_json::json!({ "data": [] });
+        auth.post_data(&data, &token, &TypeApp::VaOne).await.unwrap();
+        {
+            let uploads = uploads.lock().unwrap();
+            assert_eq!(uploads.len(), 1);
+            assert!(uploads[0].contains(&format!("__orgid: {UNIT}")));
+            assert!(uploads[0].contains("__tenant: t1"));
+        }
+        auth.logout_application(&account).await.unwrap();
+
+        // Không xác định được đơn vị thì báo rõ, không gửi lên máy chủ.
+        token.org_unit_id = None;
+        assert!(auth.post_data(&data, &token, &TypeApp::VaOne).await.is_err());
+        assert_eq!(uploads.lock().unwrap().len(), 1);
     }
 }

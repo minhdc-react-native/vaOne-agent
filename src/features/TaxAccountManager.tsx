@@ -284,6 +284,14 @@ export default function TaxAccountManager({ isRunning }: ITaxAccountManager) {
             return;
         }
         const taxCode = _form.tax_code.trim();
+        const isVaOne = _form.type_app === "vaOne";
+        if (isVaOne && !taxCode) {
+            showNotification({
+                type: "warning",
+                message: "Bạn cần nhập mã số thuế ở thông tin tài khoản để lấy đơn vị"
+            });
+            return;
+        }
         const nextAccount: ITaxAccount = {
             ..._form,
             tax_code: taxCode,
@@ -303,9 +311,21 @@ export default function TaxAccountManager({ isRunning }: ITaxAccountManager) {
         setLocalError("");
         try {
             const response = await checkLoginApp(checkData);
-            const orgUnits = response.org_units || [];
-            setOrgUnits(orgUnits);
-            if (isEmpty(_form.org_unit)) updateField("org_unit", orgUnits.length > 0 ? orgUnits[0].id : "");
+            const allUnits: typeof orgUnits = response.org_units || [];
+            // vaOne: chỉ lấy đơn vị trùng mã số thuế của tài khoản, không theo tenant (access_code).
+            const units = isVaOne
+                ? allUnits.filter(unit => unit.tax_code?.trim() === taxCode)
+                : allUnits;
+            setOrgUnits(units);
+            if (isVaOne && units.length === 0) {
+                showNotification({
+                    type: "warning",
+                    message: `Không có đơn vị nào có mã số thuế ${taxCode}`
+                });
+            }
+            // Đơn vị đang chọn không còn trong danh sách đã lọc thì phải chọn lại.
+            const invalidUnit = isVaOne && !units.some(unit => unit.id === _form.org_unit);
+            if (isEmpty(_form.org_unit) || invalidUnit) updateField("org_unit", units.length > 0 ? units[0].id : "");
         } catch (error) {
             setLocalError(
                 error instanceof Error ? error.message : String(error),
