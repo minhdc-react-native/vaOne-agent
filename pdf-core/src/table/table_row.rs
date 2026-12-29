@@ -1,4 +1,5 @@
 use crate::table::style_class_name::class_name_to_style;
+use crate::template::expr::Scope;
 use crate::template::formatter::FORMATTERS;
 use crate::template::models::FormatterContext;
 use crate::utils::resolve_value;
@@ -15,20 +16,22 @@ use serde_json::Value;
 pub struct TableRow;
 const DEFAULT_ROW_HEIGHT: f32 = 0.0;
 impl TableRow {
-    pub fn build_rows(
+    pub fn build_rows<'a>(
         fonts: &PdfFonts,
         page_height: f32,
         table: &TableElement,
         widths: &[f32],
         positions: &[f32],
         start_y: f32,
-        data: &[Value],
+        data: &'a [Value],
+        scope: &Scope<'a>,
         ctx: FormatterContext,
     ) -> Vec<TableRowLayout> {
         let mut rows = Vec::new();
 
         let mut current_y = start_y;
-        for item in data {
+        for (index, item) in data.iter().enumerate() {
+            let item = (item, index);
             // A fixed-row template describes the physical lines of ONE data item.
             // Keep them in one logical row so pagination cannot separate the name
             // from its quantity/price line.
@@ -48,6 +51,7 @@ impl TableRow {
                         widths,
                         positions,
                         current_y + row.height,
+                        scope,
                         ctx.clone(),
                     );
                     row.height += line.height;
@@ -63,6 +67,7 @@ impl TableRow {
                     widths,
                     positions,
                     current_y,
+                    scope,
                     ctx.clone(),
                 );
             }
@@ -73,15 +78,16 @@ impl TableRow {
         rows
     }
 
-    fn build_row(
+    fn build_row<'a>(
         fonts: &PdfFonts,
         page_height: f32,
         table: &TableElement,
         columns: &[TableColumn],
-        data: &Value,
+        item: (&'a Value, usize),
         widths: &[f32],
         positions: &[f32],
         y: f32,
+        scope: &Scope<'a>,
         ctx: FormatterContext,
     ) -> TableRowLayout {
         let mut row = TableRowLayout {
@@ -100,11 +106,12 @@ impl TableRow {
             let span = column.col_span.max(1).min(widths.len() - index);
             let mut cell = Self::build_cell(
                 column,
-                data,
+                item,
                 positions[index],
                 y,
                 TableLayoutEngine::span_width(widths, index, span),
                 &table.style,
+                scope,
                 ctx.clone(),
             );
             cell.col_span = span;
@@ -119,39 +126,24 @@ impl TableRow {
         row
     }
 
-    fn build_cell(
+    fn build_cell<'a>(
         column: &TableColumn,
-        data: &Value,
+        item: (&'a Value, usize),
         x: f32,
         y: f32,
         width: f32,
         table_style: &Option<ElementStyle>,
+        scope: &Scope<'a>,
         ctx: FormatterContext,
     ) -> TableCellLayout {
         let mut style = TableLayoutEngine::merge_style(table_style, &column.body_style);
 
-        if let Some(class_name) = data.get("$className").and_then(|v| v.as_str()) {
+        if let Some(class_name) = item.0.get("$className").and_then(|v| v.as_str()) {
             if class_name != "" {
                 class_name_to_style(class_name, &mut style);
                 // println!("class_name={} new style>>{:#?}", class_name, style);
             }
         }
-
-        let value = if column.field_name.trim().is_empty() {
-            column.content.clone().unwrap_or_default()
-        } else {
-            resolve_value(data, &column.field_name)
-                .map(|v| {
-                    if v.is_string() {
-                        v.as_str().unwrap().to_string()
-                    } else {
-                        v.to_string()
-                    }
-                })
-                .unwrap_or_default()
-        };
-
-        let format_string = column.format_string.clone();
 
         TableCellLayout {
             x,
@@ -160,12 +152,46 @@ impl TableRow {
             height: 0.0,
             row_span: 1,
             col_span: 1,
-            content: Self::apply_format(ctx, value, &format_string),
+            content: Self::cell_content(column, scope, Some(item), ctx),
             style,
             is_row: true,
             auto_height: column.auto_height.unwrap_or(true),
             lines: None,
         }
+    }
+
+    /// Nội dung một ô: trường dữ liệu, hoặc chữ cố định có thể chứa công thức `{…}`.
+    /// `item` là dòng dữ liệu đang in, `None` với bảng tự nhập.
+    pub fn cell_content<'a>(
+        column: &TableColumn,
+        scope: &Scope<'a>,
+        item: Option<(&'a Value, usize)>,
+        ctx: FormatterContext,
+    ) -> String {
+        let format = &column.format_string;
+        if !column.field_name.trim().is_empty() {
+            let data = item.map_or(scope.root(), |(v, _)| v);
+            let value = resolve_value(data, &column.field_name)
+                .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string))
+                .unwrap_or_default();
+            return Self::apply_format(ctx, value, format);
+        }
+        let content = column.content.clone().unwrap_or_default();
+        if !content.contains('{') {
+            return Self::apply_format(ctx, content, format);
+        }
+        let number = matches!(
+            format.as_deref(),
+            Some("SLG" | "GIA_NT" | "GIA" | "TIEN_NT" | "TIEN" | "EXCHANGE_RATE" | "PT")
+        );
+        scope.expand_cell(&content, item, |text, is_number| {
+            // Công thức trả về chữ ("Miễn phí") thì định dạng số, ngày không làm mất chữ.
+            if number && !is_number {
+                return text.to_string();
+            }
+            let out = Self::apply_format(ctx.clone(), text.trim().to_string(), format);
+            if out.is_empty() && !number { text.to_string() } else { out }
+        })
     }
 
     pub fn apply_format(
@@ -302,7 +328,7 @@ impl TableRow {
     }
 
     /// Dàn chữ của một ô với đúng bề rộng khi in.
-    fn measure_cell(
+    pub fn measure_cell(
         fonts: &PdfFonts,
         page_height: f32,
         cell: &TableCellLayout,

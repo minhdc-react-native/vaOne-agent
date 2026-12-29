@@ -1,3 +1,5 @@
+use crate::template::expr::{LITERAL_BRACE, LITERAL_LT};
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Token {
     Text(String),
@@ -57,6 +59,9 @@ impl Tokenizer {
 
                     tokens.push(Token::Expression(expr.trim().to_string()));
                 }
+                // Dấu do công thức trả về, in nguyên văn chứ không phải thẻ.
+                LITERAL_LT => buffer.push('<'),
+                LITERAL_BRACE => buffer.push('{'),
                 c => {
                     buffer.push(c);
                 }

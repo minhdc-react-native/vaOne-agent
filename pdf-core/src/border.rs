@@ -201,6 +201,10 @@ impl Border {
                         gap_3: None,
                     },
                 });
+            } else if b_style == "dotted" {
+                ops.push(Op::SetLineDashPattern {
+                    dash: LineDashPattern { offset: 0, dash_1: Some(1), gap_1: Some(2), ..Default::default() },
+                });
             } else {
                 // solid hoặc giá trị khác
                 ops.push(Op::SetLineDashPattern {

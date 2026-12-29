@@ -23,6 +23,19 @@ impl TableRenderer {
         style: &ElementStyle,
         ctx: FormatterContext,
     ) {
+        let cells = || layout.headers.iter().chain(&layout.rows).flat_map(|r| &r.cells);
+        // Có viền riêng: nền phủ kín ô trước, viền vẽ đè lên sau.
+        if style.borders.is_some() || cells().any(|c| c.style.borders.is_some()) {
+            for cell in cells() {
+                Self::draw_background(ops, cell, fonts, 0.0, page_height);
+            }
+            TableBorder::draw_edges(ops, fonts, layout, style, page_height);
+            for cell in cells() {
+                Self::draw_content(ops, cell, fonts, page_height, ctx.clone());
+            }
+            return;
+        }
+
         TableBorder::draw(ops, fonts, layout, style, page_height);
 
         let border_width = style.border_width.unwrap_or(0.0);
@@ -60,7 +73,16 @@ impl TableRenderer {
         //--------------------------------------------------
 
         Self::draw_background(ops, cell, fonts, border_width, page_height);
+        Self::draw_content(ops, cell, fonts, page_height, ctx);
+    }
 
+    fn draw_content(
+        ops: &mut Vec<Op>,
+        cell: &TableCellLayout,
+        fonts: &PdfFonts,
+        page_height: f32,
+        ctx: FormatterContext,
+    ) {
         //--------------------------------------------------
         // Text
         //--------------------------------------------------

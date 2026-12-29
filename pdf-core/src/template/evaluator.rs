@@ -1,4 +1,4 @@
-use crate::template::{formatter::FORMATTERS, models::FormatterContext};
+use crate::template::{expr::Scope, formatter::FORMATTERS, models::FormatterContext};
 use crate::utils::{resolve_value, value_to_string};
 use anyhow::{anyhow, Result};
 use evalexpr::{
@@ -23,6 +23,11 @@ pub struct Evaluator;
 
 impl Evaluator {
     pub fn evaluate(expr: &str, data: &Value, ctx: FormatterContext) -> Result<String> {
+        // IF, ghép chữ, so sánh, tổng hợp...
+        if let Some(text) = Scope::new(data, &ctx).advanced(expr) {
+            return Ok(text);
+        }
+
         // function(...)
         if expr.ends_with(")") {
             return Self::eval_function(expr, data, ctx);

@@ -2,6 +2,7 @@ use crate::pagination::page::PageLayout;
 use crate::pagination::paginator::PageItem;
 use crate::utils::draw_watermark;
 use crate::{
+    barcode,
     fonts::PdfFonts,
     image::{render_background_image, render_image},
     table::table_render::TableRenderer,
@@ -120,9 +121,12 @@ impl PageRenderer {
                         }
                     }
 
-                    PageItem::Image { element: _, layout } => {
-                        let _ = render_image(doc, &mut ops, &layout, page_height);
-                    }
+                    PageItem::Image { element: _, layout } => match &layout.barcode {
+                        Some(code) => barcode::draw(&mut ops, fonts, &layout, code, page_height),
+                        None => {
+                            let _ = render_image(doc, &mut ops, &layout, page_height);
+                        }
+                    },
 
                     // Paginator đã tách Grid thành chữ, ảnh, khung và đường kẻ.
                     PageItem::Grid { .. } => {}

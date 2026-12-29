@@ -1,6 +1,6 @@
 use crate::binder::resolve_value;
 use crate::pagination::{grid_layout, paginator::PageItem};
-use crate::template::evaluator::Evaluator;
+use crate::template::{evaluator::Evaluator, expr::Scope};
 use crate::{
     binder::DynamicContent,
     fonts::PdfFonts,
@@ -43,6 +43,10 @@ impl LayoutBuilder {
                     element.content = "{value}".to_string();
                 }
 
+                // Công thức kiểu mới đọc được mọi trường, tính trước khi dàn chữ.
+                let expand = |content: &str, field: Option<&str>| {
+                    Scope::new(data, ctx).with_value(field).expand_text(content)
+                };
                 let context = if let Some(name) = element.name.as_deref() {
                     if name == "totalPages" {
                         json!({ "value": "00" })
@@ -64,17 +68,19 @@ impl LayoutBuilder {
                             Err(_) => {}
                         }
 
-                        if let Some(field) = element
+                        let field = element
                             .field_name
-                            .as_deref()
-                            .or_else(|| watch.first().map(String::as_str))
-                        {
+                            .clone()
+                            .or_else(|| watch.first().cloned());
+                        element.content = expand(&element.content, field.as_deref());
+                        if let Some(field) = field.as_deref() {
                             TextLayout::build_context(data, field, "value", &watch)
                         } else {
                             Value::Object(Default::default())
                         }
                     }
                 } else {
+                    element.content = expand(&element.content, None);
                     Value::Object(Default::default())
                 };
 
@@ -125,7 +131,9 @@ impl LayoutBuilder {
                 let element = element.clone();
                 let mut layout = element.clone();
 
-                if let Some(field_name) = &element.field_name {
+                if let Some(code) = &element.barcode {
+                    layout.content = Some(Scope::new(data, ctx).expand_plain(&code.value));
+                } else if let Some(field_name) = &element.field_name {
                     if !field_name.trim().is_empty() {
                         layout.content = resolve_value(data, field_name);
                     }

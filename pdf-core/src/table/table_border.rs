@@ -2,7 +2,7 @@ use crate::table::models::TableRowLayout;
 use printpdf::*;
 use std::collections::HashSet;
 
-use crate::{fonts::PdfFonts, models::ElementStyle, table::models::TableLayoutResult, utils::Unit};
+use crate::{edges::{self, EdgeCell}, fonts::PdfFonts, models::ElementStyle, table::models::TableLayoutResult, utils::Unit};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum EdgeKind {
@@ -256,6 +256,46 @@ impl TableBorder {
                 },
             });
         }
+    }
+
+    /// Vẽ viền khi có cạnh được đặt riêng.
+    pub fn draw_edges(
+        ops: &mut Vec<Op>,
+        fonts: &PdfFonts,
+        layout: &TableLayoutResult,
+        style: &ElementStyle,
+        page_height: f32,
+    ) {
+        let cells: Vec<EdgeCell> = layout
+            .headers
+            .iter()
+            .chain(&layout.rows)
+            .flat_map(|row| &row.cells)
+            .map(|c| EdgeCell {
+                x1: px(c.x),
+                y1: px(c.y),
+                x2: px(c.x + c.width),
+                y2: px(c.y + c.height),
+                borders: c.style.borders.as_ref(),
+            })
+            .collect();
+        let segments = edges::resolve(&cells, &edges::base_stroke(style), style.borders.as_ref());
+        for s in edges::join(segments) {
+            ops.push(Op::SetOutlineColor { col: fonts.parse_color(&s.stroke.color) });
+            ops.push(Op::SetOutlineThickness { pt: Unit::px_to_pt(s.stroke.width) });
+            let dash = match s.stroke.style.as_str() {
+                "dashed" => LineDashPattern { offset: 0, dash_1: Some(2), gap_1: Some(2), ..Default::default() },
+                "dotted" => LineDashPattern { offset: 0, dash_1: Some(1), gap_1: Some(2), ..Default::default() },
+                _ => LineDashPattern::default(),
+            };
+            ops.push(Op::SetLineDashPattern { dash });
+            if s.vertical {
+                Self::draw_vertical(ops, &[VLine { x: s.at, y1: s.from, y2: s.to }], page_height);
+            } else {
+                Self::draw_horizontal(ops, &[HLine { y: s.at, x1: s.from, x2: s.to }], page_height);
+            }
+        }
+        ops.push(Op::SetLineDashPattern { dash: LineDashPattern::default() });
     }
 
     pub fn draw(

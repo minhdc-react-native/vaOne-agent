@@ -24,3 +24,4 @@ base64 = "0.22"
 # printpdf 0.8.2 không nén stream (doc.compress() bị comment) nên tự nén ở đây.
 lopdf = { version = "0.35.0", default-features = false, features = ["nom_parser", "rayon"] }
 flate2 = "1"
+qrcodegen = "1.8"

@@ -319,6 +319,10 @@ pub struct ElementStyle {
     #[serde(default)]
     #[serde(rename = "keepGroup")]
     pub keep_group: Option<String>,
+
+    /// Viền riêng từng cạnh. Ở ô: viền của ô. Ở bảng, Grid: viền khung ngoài.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub borders: Option<crate::edges::Borders>,
 }
 
 impl ElementStyle {
@@ -350,6 +354,7 @@ impl Default for ElementStyle {
             margin_bottom: None,
             fix_position: None,
             keep_group: None,
+            borders: None,
         }
     }
 }
@@ -405,6 +410,10 @@ pub struct LRCElement {
     pub style: Option<ElementStyle>,
 
     pub visible: Option<bool>,
+
+    /// Có thì ảnh là QR hoặc mã vạch.
+    #[serde(default)]
+    pub barcode: Option<crate::barcode::Barcode>,
 }
 impl LRCElement {
     pub fn translate_y(&mut self, dy: f32) {

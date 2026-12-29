@@ -1,4 +1,5 @@
 pub mod evaluator;
+pub mod expr;
 pub mod formatter;
 pub mod models;
 pub mod parser;

@@ -4,8 +4,8 @@ use crate::table::models::{
     TableCellLayout, TableElement, TableHeaderCell, TableLayoutResult, TableRowLayout,
 };
 use crate::table::table_row::TableRow;
-use crate::template::models::FormatterContext;
-use crate::utils::{get_formatter_context, resolve_array_table, resolve_value};
+use crate::template::{expr::Scope, models::FormatterContext};
+use crate::utils::{get_formatter_context, resolve_array_table};
 use serde_json::Value;
 pub struct TableLayoutEngine;
 
@@ -33,16 +33,17 @@ impl TableLayoutEngine {
 
         let mut headers = Vec::new();
         let mut rows = Vec::new();
+        let scope = Scope::new(data, &ctx);
 
         //----------------------------------------------------
         // Header
         //----------------------------------------------------
 
         if !table.field_name.as_deref().unwrap_or("").trim().is_empty() {
-            let header = Self::build_header_rows(table, &widths, &positions);
+            let header = Self::build_header_rows(fonts, page_height, table, &widths, &positions, &scope, &ctx);
             headers.extend(header.clone());
         } else {
-            let fix = Self::build_fix_rows(table, &widths, &positions, rows.len(), data);
+            let fix = Self::build_fix_rows(table, &widths, &positions, rows.len(), data, &scope);
             rows.extend(fix);
         }
 
@@ -78,6 +79,7 @@ impl TableLayoutEngine {
             &positions,
             table.y + header_height,
             context,
+            &scope,
             ctx,
         );
         // println!("table.columns={:#?}", table.columns);
@@ -269,17 +271,16 @@ impl TableLayoutEngine {
         }]
     }
 
-    pub fn build_header_cells(
+    /// Mỗi tầng cao ít nhất 24px, chữ nhiều dòng thì tầng tự cao thêm.
+    fn build_header_rows(
+        fonts: &PdfFonts,
+        page_height: f32,
         table: &TableElement,
         widths: &[f32],
         positions: &[f32],
-    ) -> Vec<TableCellLayout> {
-        let row_height = DEFAULT_HEADER_HEIGHT;
-
-        //--------------------------------------------------
-        // Header rows
-        //--------------------------------------------------
-
+        scope: &Scope,
+        ctx: &FormatterContext,
+    ) -> Vec<TableRowLayout> {
         let header_rows: Vec<Vec<TableHeaderCell>> = if table.header_layout.is_empty() {
             vec![table
                 .columns
@@ -294,64 +295,31 @@ impl TableLayoutEngine {
         } else {
             table.header_layout.clone()
         };
-
         let row_count = header_rows.len();
         let col_count = table.columns.len();
 
         //--------------------------------------------------
-        // Grid đánh dấu các ô đã bị chiếm
+        // Xếp ô vào cột, bỏ qua các cột đã bị ô gộp chiếm
         //--------------------------------------------------
-
-        let mut grid = vec![vec![false; col_count]; row_count];
-
-        let mut result = Vec::new();
-
-        //--------------------------------------------------
-
+        let mut taken = vec![vec![false; col_count]; row_count];
+        let mut rows = Vec::<Vec<TableCellLayout>>::new();
         for (row_index, row) in header_rows.iter().enumerate() {
-            let mut search_col = 0usize;
-
+            let mut cells = Vec::new();
+            let mut col = 0usize;
             for cell in row {
                 let col_span = cell.col_span.max(1);
                 let row_span = cell.row_span.max(1);
-
-                //------------------------------------------
-                // tìm cột đầu tiên còn trống
-                //------------------------------------------
-
-                while search_col < col_count && grid[row_index][search_col] {
-                    search_col += 1;
+                while col < col_count && taken[row_index][col] {
+                    col += 1;
                 }
-
-                if search_col >= col_count {
+                if col >= col_count {
                     break;
                 }
-
-                //------------------------------------------
-                // đánh dấu toàn bộ vùng rowspan/colspan
-                //------------------------------------------
-
-                for r in row_index..(row_index + row_span).min(row_count) {
-                    for c in search_col..(search_col + col_span).min(col_count) {
-                        grid[r][c] = true;
+                for line in taken.iter_mut().skip(row_index).take(row_span) {
+                    for slot in line.iter_mut().skip(col).take(col_span) {
+                        *slot = true;
                     }
                 }
-
-                //------------------------------------------
-                // width
-                //------------------------------------------
-
-                let width = Self::span_width(widths, search_col, col_span);
-
-                //------------------------------------------
-                // height
-                //------------------------------------------
-
-                let height = row_height * row_span as f32;
-
-                //------------------------------------------
-                // style
-                //------------------------------------------
 
                 let mut style = Self::merge_style(&table.style, &cell.style);
                 // Căn dọc chung của bảng chỉ dành cho dòng dữ liệu, tiêu đề có căn riêng.
@@ -361,16 +329,16 @@ impl TableLayoutEngine {
                     .and_then(|s| s.vertical_align.clone())
                     .or_else(|| Some("middle".to_string()));
 
-                //------------------------------------------
-                // push
-                //------------------------------------------
-
-                result.push(TableCellLayout {
-                    x: positions[search_col],
-                    y: table.y + row_index as f32 * row_height,
-                    width,
-                    height,
-                    content: cell.content.clone(),
+                cells.push(TableCellLayout {
+                    x: positions[col],
+                    y: 0.0,
+                    width: Self::span_width(widths, col, col_span),
+                    height: 0.0,
+                    content: if cell.content.contains('{') {
+                        scope.expand_cell(&cell.content, None, |text, _| text.to_string())
+                    } else {
+                        cell.content.clone()
+                    },
                     style,
                     row_span,
                     col_span,
@@ -378,60 +346,49 @@ impl TableLayoutEngine {
                     auto_height: true,
                     lines: None,
                 });
-
-                //------------------------------------------
-                // tìm tiếp
-                //------------------------------------------
-
-                search_col += col_span;
+                col += col_span;
             }
+            rows.push(cells);
         }
 
-        result
-    }
-
-    fn build_header_rows(
-        table: &TableElement,
-
-        widths: &[f32],
-
-        positions: &[f32],
-    ) -> Vec<TableRowLayout> {
-        let cells = Self::build_header_cells(table, widths, positions);
-
-        let mut rows = Vec::new();
-
-        let row_count = if table.header_layout.is_empty() {
-            1
-        } else {
-            table.header_layout.len()
+        //--------------------------------------------------
+        // Chiều cao từng tầng. Ô gộp tầng cần thêm chỗ thì tầng cuối của nó cao lên.
+        //--------------------------------------------------
+        let mut tiers = vec![DEFAULT_HEADER_HEIGHT; row_count];
+        let span_height = |tiers: &[f32], row: usize, span: usize| {
+            let inside = &tiers[row..(row + span).min(row_count)];
+            inside.iter().sum::<f32>() + (span - inside.len()) as f32 * DEFAULT_HEADER_HEIGHT
         };
-
-        for row_index in 0..row_count {
-            let y = table.y + row_index as f32 * DEFAULT_HEADER_HEIGHT;
-
-            let mut row = TableRowLayout {
-                y,
-                height: 0.0,
-                cells: Vec::new(),
-            };
-
-            for cell in &cells {
-                if ((cell.y - y).abs()) < 0.01 {
-                    row.cells.push(cell.clone());
+        for spanning in [false, true] {
+            for (r, cells) in rows.iter().enumerate() {
+                for cell in cells.iter().filter(|c| (c.row_span > 1) == spanning) {
+                    let text = TableRow::measure_cell(fonts, page_height, cell, ctx).height;
+                    let have = span_height(&tiers, r, cell.row_span);
+                    // 3px là phần đệm: chữ vẫn vừa thì giữ nguyên chiều cao như trước.
+                    if text - 3.0 > have + 0.01 {
+                        tiers[(r + cell.row_span).min(row_count) - 1] += text - have;
+                    }
                 }
             }
-
-            row.height = row
-                .cells
-                .iter()
-                .map(|c| c.height)
-                .fold(DEFAULT_HEADER_HEIGHT, f32::max);
-
-            rows.push(row);
         }
 
-        rows
+        let mut y = table.y;
+        rows.into_iter()
+            .enumerate()
+            .map(|(r, mut cells)| {
+                for cell in &mut cells {
+                    cell.y = y;
+                    cell.height = span_height(&tiers, r, cell.row_span);
+                }
+                let row = TableRowLayout {
+                    y,
+                    height: cells.iter().map(|c| c.height).fold(tiers[r], f32::max),
+                    cells,
+                };
+                y += tiers[r];
+                row
+            })
+            .collect()
     }
 
     fn build_fix_rows(
@@ -443,6 +400,7 @@ impl TableLayoutEngine {
 
         start_row: usize,
         data: &Value,
+        scope: &Scope,
     ) -> Vec<TableRowLayout> {
         let mut rows = Vec::new();
 
@@ -471,26 +429,6 @@ impl TableLayoutEngine {
                     .vertical_align
                     .get_or_insert_with(|| "middle".to_string());
 
-                let content = if table.field_name.as_deref().unwrap_or("").trim().is_empty() {
-                    if col.field_name.trim().is_empty() {
-                        col.content.clone().unwrap_or_default()
-                    } else {
-                        resolve_value(data, &col.field_name)
-                            .map(|v| {
-                                if let Some(s) = v.as_str() {
-                                    s.to_string()
-                                } else {
-                                    v.to_string()
-                                }
-                            })
-                            .unwrap_or_default()
-                    }
-                } else {
-                    col.header.clone()
-                };
-
-                let format_string = col.format_string.clone();
-
                 row.cells.push(TableCellLayout {
                     x,
 
@@ -500,7 +438,7 @@ impl TableLayoutEngine {
 
                     height: DEFAULT_HEADER_HEIGHT,
 
-                    content: TableRow::apply_format(ctx.clone(), content, &format_string),
+                    content: TableRow::cell_content(col, scope, None, ctx.clone()),
 
                     style,
 

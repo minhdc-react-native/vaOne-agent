@@ -1,5 +1,6 @@
 //! Dàn Khối Grid: mỗi ô xếp các đối tượng con từ trên xuống, hàng tự cao thêm
 //! theo nội dung. Bản song song: `pdf/grid.ts` trong ai-print-template-designer.
+use crate::edges::{self, units as units_of, Borders, EdgeCell};
 use crate::fonts::PdfFonts;
 use crate::models::{Element, ElementStyle, GridElement, LRCElement};
 use crate::pagination::layout_builder::LayoutBuilder;
@@ -30,6 +31,8 @@ struct Cell {
     col_span: usize,
     /// Đối tượng con đang hiện và chiều cao thật của nó.
     children: Vec<(PageItem, f32)>,
+    /// Viền riêng của ô, lưu ở đối tượng đầu tiên và vẫn giữ khi đối tượng đó đang ẩn.
+    borders: Option<Borders>,
 }
 
 /// Số px của một kích thước: 120, "120", "120px", "3cm", "50%". Không phải số thì `None`.
@@ -113,6 +116,7 @@ fn shape(x: f32, y: f32, width: f32, height: f32, color: Option<String>) -> LRCE
             ..Default::default()
         }),
         visible: Some(true),
+        barcode: None,
     }
 }
 
@@ -203,6 +207,10 @@ pub fn build(
                 row_span,
                 col_span,
                 children: Vec::new(),
+                borders: child
+                    .get("style")
+                    .and_then(|s| s.get("borders"))
+                    .and_then(|b| serde_json::from_value(b.clone()).ok()),
             });
         }
         let index = owner[r][c];
@@ -242,6 +250,27 @@ pub fn build(
     let left = |col: usize| grid.x + widths[..col].iter().sum::<f32>();
     let border =
         style.border_width.unwrap_or(0.0) > 0.0 && style.border_style.as_deref() != Some("none");
+    let own_edges = (style.borders.is_some() || cells.iter().any(|c| c.borders.is_some())).then(|| {
+        let at = |sizes: &[f32], i: usize| units_of(sizes[..i].iter().sum());
+        let mut boxes: Vec<EdgeCell> = cells
+            .iter()
+            .map(|c| EdgeCell {
+                x1: at(&widths, c.col),
+                y1: at(&heights, c.row),
+                x2: at(&widths, c.col + c.col_span),
+                y2: at(&heights, c.row + c.row_span),
+                borders: c.borders.as_ref(),
+            })
+            .collect();
+        // Ô trống vẫn có viền chung.
+        for r in 0..rows {
+            for c in (0..cols).filter(|c| owner[r][*c] == usize::MAX) {
+                let (x1, y1, x2, y2) = (at(&widths, c), at(&heights, r), at(&widths, c + 1), at(&heights, r + 1));
+                boxes.push(EdgeCell { x1, y1, x2, y2, borders: None });
+            }
+        }
+        edges::resolve(&boxes, &edges::base_stroke(&style), style.borders.as_ref())
+    });
     let mut units = Vec::new();
     let mut first = 0;
     while first < rows {
@@ -310,7 +339,23 @@ pub fn build(
             }
         }
 
-        if border {
+        if let Some(all) = &own_edges {
+            let (from, to) = (units_of(heights[..first].iter().sum()), units_of(heights[..end].iter().sum()));
+            let mine = all.iter().filter(|s| {
+                if s.vertical { s.from >= from - 5 && s.to <= to + 5 } else { s.at >= from - 5 && s.at <= to + 5 }
+            });
+            for s in edges::join(mine.cloned().collect()) {
+                let px = |v: i32| v as f32 / 100.0;
+                let stroke = ElementStyle {
+                    border_width: Some(s.stroke.width),
+                    border_color: Some(s.stroke.color),
+                    border_style: Some(s.stroke.style),
+                    ..Default::default()
+                };
+                let (x, y) = if s.vertical { (s.at, s.from - from) } else { (s.from, s.at - from) };
+                items.push(line(grid.x + px(x), px(y), px(s.to - s.from), s.vertical, &stroke));
+            }
+        } else if border {
             for r in first..=end {
                 let edge = |c: usize| {
                     r == first

@@ -1,0 +1,84 @@
+[
+ {
+  "name": "không có viền riêng: khung và vạch giữa liền nét",
+  "cells": [ { "x1": 0, "y1": 0, "x2": 5000, "y2": 2000, "borders": null }, { "x1": 5000, "y1": 0, "x2": 10000, "y2": 2000, "borders": null }
+  ],
+  "base": { "width": 1, "style": "solid", "color": "#000000"
+  },
+  "outer": null,
+  "segments": [ { "vertical": false, "at": 0, "from": -50, "to": 10050, "stroke": { "width": 1, "style": "solid", "color": "#000000" } }, { "vertical": false, "at": 2000, "from": -50, "to": 10050, "stroke": { "width": 1, "style": "solid", "color": "#000000" } }, { "vertical": true, "at": 0, "from": -50, "to": 2050, "stroke": { "width": 1, "style": "solid", "color": "#000000" } }, { "vertical": true, "at": 5000, "from": 0, "to": 2000, "stroke": { "width": 1, "style": "solid", "color": "#000000" } }, { "vertical": true, "at": 10000, "from": -50, "to": 2050, "stroke": { "width": 1, "style": "solid", "color": "#000000" } }
+  ]
+ },
+ {
+  "name": "ô tắt cạnh chung, ô bên không khai báo",
+  "cells": [ { "x1": 0, "y1": 0, "x2": 5000, "y2": 2000, "borders": { "right": { "style": "none" } } }, { "x1": 5000, "y1": 0, "x2": 10000, "y2": 2000, "borders": null }
+  ],
+  "base": { "width": 1, "style": "solid", "color": "#000000"
+  },
+  "outer": null,
+  "segments": [ { "vertical": false, "at": 0, "from": -50, "to": 10050, "stroke": { "width": 1, "style": "solid", "color": "#000000" } }, { "vertical": false, "at": 2000, "from": -50, "to": 10050, "stroke": { "width": 1, "style": "solid", "color": "#000000" } }, { "vertical": true, "at": 0, "from": -50, "to": 2050, "stroke": { "width": 1, "style": "solid", "color": "#000000" } }, { "vertical": true, "at": 10000, "from": -50, "to": 2050, "stroke": { "width": 1, "style": "solid", "color": "#000000" } }
+  ]
+ },
+ {
+  "name": "ô này tắt, ô bên bật: có nét",
+  "cells": [ { "x1": 0, "y1": 0, "x2": 5000, "y2": 2000, "borders": { "right": { "style": "none" } } }, { "x1": 5000, "y1": 0, "x2": 10000, "y2": 2000, "borders": { "left": { "width": 2, "color": "#ff0000" } } }
+  ],
+  "base": { "width": 1, "style": "solid", "color": "#000000"
+  },
+  "outer": null,
+  "segments": [ { "vertical": false, "at": 0, "from": -50, "to": 10050, "stroke": { "width": 1, "style": "solid", "color": "#000000" } }, { "vertical": false, "at": 2000, "from": -50, "to": 10050, "stroke": { "width": 1, "style": "solid", "color": "#000000" } }, { "vertical": true, "at": 0, "from": -50, "to": 2050, "stroke": { "width": 1, "style": "solid", "color": "#000000" } }, { "vertical": true, "at": 10000, "from": -50, "to": 2050, "stroke": { "width": 1, "style": "solid", "color": "#000000" } }, { "vertical": true, "at": 5000, "from": 0, "to": 2000, "stroke": { "width": 2, "style": "solid", "color": "#ff0000" } }
+  ]
+ },
+ {
+  "name": "bảng không kẻ, một ô có viền trên",
+  "cells": [ { "x1": 0, "y1": 0, "x2": 5000, "y2": 2000, "borders": null }, { "x1": 5000, "y1": 0, "x2": 10000, "y2": 2000, "borders": { "top": {} } }
+  ],
+  "base": { "width": 0, "style": "solid", "color": "#000000"
+  },
+  "outer": null,
+  "segments": [ { "vertical": false, "at": 0, "from": 5000, "to": 10000, "stroke": { "width": 1, "style": "solid", "color": "#000000" } }
+  ]
+ },
+ {
+  "name": "khung ngoài dày, cạnh trong giữ nguyên",
+  "cells": [ { "x1": 0, "y1": 0, "x2": 5000, "y2": 2000, "borders": null }, { "x1": 5000, "y1": 0, "x2": 10000, "y2": 2000, "borders": null }
+  ],
+  "base": { "width": 1, "style": "solid", "color": "#000000"
+  },
+  "outer": { "top": { "width": 2, "color": "#ff0000" }, "bottom": { "width": 2, "color": "#ff0000" }, "left": { "width": 2, "color": "#ff0000" }, "right": { "width": 2, "color": "#ff0000" }
+  },
+  "segments": [ { "vertical": true, "at": 5000, "from": 0, "to": 2000, "stroke": { "width": 1, "style": "solid", "color": "#000000" } }, { "vertical": false, "at": 0, "from": -100, "to": 10100, "stroke": { "width": 2, "style": "solid", "color": "#ff0000" } }, { "vertical": false, "at": 2000, "from": -100, "to": 10100, "stroke": { "width": 2, "style": "solid", "color": "#ff0000" } }, { "vertical": true, "at": 0, "from": -100, "to": 2100, "stroke": { "width": 2, "style": "solid", "color": "#ff0000" } }, { "vertical": true, "at": 10000, "from": -100, "to": 2100, "stroke": { "width": 2, "style": "solid", "color": "#ff0000" } }
+  ]
+ },
+ {
+  "name": "viền của ô thắng khung ngoài",
+  "cells": [ { "x1": 0, "y1": 0, "x2": 5000, "y2": 2000, "borders": { "top": { "style": "none" } } }, { "x1": 5000, "y1": 0, "x2": 10000, "y2": 2000, "borders": null }
+  ],
+  "base": { "width": 1, "style": "solid", "color": "#000000"
+  },
+  "outer": { "top": { "width": 2, "color": "#ff0000" }
+  },
+  "segments": [ { "vertical": false, "at": 2000, "from": -50, "to": 10050, "stroke": { "width": 1, "style": "solid", "color": "#000000" } }, { "vertical": true, "at": 0, "from": 0, "to": 2050, "stroke": { "width": 1, "style": "solid", "color": "#000000" } }, { "vertical": true, "at": 5000, "from": -100, "to": 2000, "stroke": { "width": 1, "style": "solid", "color": "#000000" } }, { "vertical": true, "at": 10000, "from": -100, "to": 2050, "stroke": { "width": 1, "style": "solid", "color": "#000000" } }, { "vertical": false, "at": 0, "from": 4950, "to": 10050, "stroke": { "width": 2, "style": "solid", "color": "#ff0000" } }
+  ]
+ },
+ {
+  "name": "nét dày thắng nét mảnh ở cạnh chung",
+  "cells": [ { "x1": 0, "y1": 0, "x2": 5000, "y2": 2000, "borders": { "right": { "width": 3 } } }, { "x1": 5000, "y1": 0, "x2": 10000, "y2": 2000, "borders": { "left": { "width": 1, "style": "dotted" } } }
+  ],
+  "base": { "width": 1, "style": "solid", "color": "#000000"
+  },
+  "outer": null,
+  "segments": [ { "vertical": false, "at": 0, "from": -50, "to": 10050, "stroke": { "width": 1, "style": "solid", "color": "#000000" } }, { "vertical": false, "at": 2000, "from": -50, "to": 10050, "stroke": { "width": 1, "style": "solid", "color": "#000000" } }, { "vertical": true, "at": 0, "from": -50, "to": 2050, "stroke": { "width": 1, "style": "solid", "color": "#000000" } }, { "vertical": true, "at": 10000, "from": -50, "to": 2050, "stroke": { "width": 1, "style": "solid", "color": "#000000" } }, { "vertical": true, "at": 5000, "from": 0, "to": 2000, "stroke": { "width": 3, "style": "solid", "color": "#000000" } }
+  ]
+ },
+ {
+  "name": "ô gộp cột phía trên hai ô, lệch 0,01px",
+  "cells": [ { "x1": 0, "y1": 0, "x2": 10001, "y2": 2000, "borders": { "bottom": { "width": 2, "color": "#ff0000" } } }, { "x1": 0, "y1": 2001, "x2": 5000, "y2": 4000, "borders": null }, { "x1": 5000, "y1": 2000, "x2": 10000, "y2": 4000, "borders": { "top": { "style": "dashed", "width": 4 } } }
+  ],
+  "base": { "width": 1, "style": "solid", "color": "#000000"
+  },
+  "outer": null,
+  "segments": [ { "vertical": false, "at": 0, "from": -50, "to": 10050, "stroke": { "width": 1, "style": "solid", "color": "#000000" } }, { "vertical": false, "at": 4000, "from": -50, "to": 10050, "stroke": { "width": 1, "style": "solid", "color": "#000000" } }, { "vertical": true, "at": 0, "from": -50, "to": 4050, "stroke": { "width": 1, "style": "solid", "color": "#000000" } }, { "vertical": true, "at": 5000, "from": 2000, "to": 4000, "stroke": { "width": 1, "style": "solid", "color": "#000000" } }, { "vertical": true, "at": 10000, "from": -50, "to": 4050, "stroke": { "width": 1, "style": "solid", "color": "#000000" } }, { "vertical": false, "at": 2000, "from": 0, "to": 5050, "stroke": { "width": 2, "style": "solid", "color": "#ff0000" } }, { "vertical": false, "at": 2000, "from": 5000, "to": 10000, "stroke": { "width": 4, "style": "dashed", "color": "#000000" } }
+  ]
+ }
+]

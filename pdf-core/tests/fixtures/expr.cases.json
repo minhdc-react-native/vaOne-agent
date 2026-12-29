@@ -1,0 +1,815 @@
+{
+ "data": {
+  "ten": "Công ty A",
+  "mst": "0123",
+  "tong": 1234567.5,
+  "chu": "abc",
+  "rong": "",
+  "khong": null,
+  "zero": 0,
+  "co": true,
+  "sotext": "500",
+  "ma": "<b>{x}",
+  "kh": {
+   "ten": "Lan",
+   "diem": 7
+  },
+  "ct": [
+   {
+    "sp": "Bút",
+    "sl": 2,
+    "gia": 5000,
+    "nhom": "A"
+   },
+   {
+    "sp": "Vở",
+    "sl": 3,
+    "gia": 12000.5,
+    "nhom": "B"
+   },
+   {
+    "sp": "Thước",
+    "sl": null,
+    "gia": 7000,
+    "nhom": "A"
+   }
+  ],
+  "don": [
+   {
+    "hang": [
+     {
+      "t": 1
+     },
+     {
+      "t": 2
+     }
+    ]
+   },
+   {
+    "hang": [
+     {
+      "t": 3
+     }
+    ]
+   }
+  ]
+ },
+ "cases": [
+  {
+   "mode": "cell",
+   "content": "{STT()}",
+   "row": 0,
+   "out": "1"
+  },
+  {
+   "mode": "cell",
+   "content": "{STT()}",
+   "row": 2,
+   "out": "3"
+  },
+  {
+   "mode": "cell",
+   "content": "{STT()}",
+   "row": null,
+   "out": ""
+  },
+  {
+   "mode": "cell",
+   "content": "{sl*gia}",
+   "row": 0,
+   "out": "10000"
+  },
+  {
+   "mode": "cell",
+   "content": "{sl*gia}",
+   "row": 1,
+   "out": "36001.5"
+  },
+  {
+   "mode": "cell",
+   "content": "{sl*gia}",
+   "row": 2,
+   "out": "0"
+  },
+  {
+   "mode": "cell",
+   "content": "{sl*khongco}",
+   "row": 0,
+   "out": "0"
+  },
+  {
+   "mode": "cell",
+   "content": "{khongco*khongco2}",
+   "row": null,
+   "out": ""
+  },
+  {
+   "mode": "cell",
+   "content": "{sp} x {sl}",
+   "row": 0,
+   "out": "Bút x 2"
+  },
+  {
+   "mode": "cell",
+   "content": "{ten}",
+   "row": 0,
+   "out": "Công ty A"
+  },
+  {
+   "mode": "cell",
+   "content": "{sp & \" - \" & ten}",
+   "row": 0,
+   "out": "Bút - Công ty A"
+  },
+  {
+   "mode": "cell",
+   "content": "{sl*gia/SUM(ct, sl*gia)*100}",
+   "row": 0,
+   "out": "21.7384215732"
+  },
+  {
+   "mode": "cell",
+   "content": "{ROUND(sl*gia/SUM(ct, sl*gia)*100, 2)}%",
+   "row": 0,
+   "out": "21.74%"
+  },
+  {
+   "mode": "cell",
+   "content": "{SUM(ct.gia)}",
+   "row": null,
+   "out": "24000.5"
+  },
+  {
+   "mode": "cell",
+   "content": "{SUM(ct, sl*gia)}",
+   "row": null,
+   "out": "46001.5"
+  },
+  {
+   "mode": "cell",
+   "content": "{sum(ct, IF(nhom=\"A\", gia, 0))}",
+   "row": null,
+   "out": "12000"
+  },
+  {
+   "mode": "cell",
+   "content": "{COUNT(ct)}",
+   "row": null,
+   "out": "3"
+  },
+  {
+   "mode": "cell",
+   "content": "{COUNT(ct, nhom='A')}",
+   "row": null,
+   "out": "2"
+  },
+  {
+   "mode": "cell",
+   "content": "{COUNT(ct.sl)}",
+   "row": null,
+   "out": "2"
+  },
+  {
+   "mode": "cell",
+   "content": "{AVG(ct.sl)}",
+   "row": null,
+   "out": "2.5"
+  },
+  {
+   "mode": "cell",
+   "content": "{MIN(ct.gia)} {MAX(ct.gia)}",
+   "row": null,
+   "out": "5000 12000.5"
+  },
+  {
+   "mode": "cell",
+   "content": "{MAX(3; 7; 5)}",
+   "row": null,
+   "out": "7"
+  },
+  {
+   "mode": "cell",
+   "content": "{SUM(1,2,ct.sl)}",
+   "row": null,
+   "out": "8"
+  },
+  {
+   "mode": "cell",
+   "content": "{SUM(don.hang.t)}",
+   "row": null,
+   "out": "6"
+  },
+  {
+   "mode": "cell",
+   "content": "{SUM(don, SUM(hang.t))}",
+   "row": null,
+   "out": "6"
+  },
+  {
+   "mode": "cell",
+   "content": "{AVG(khongco)}",
+   "row": null,
+   "out": ""
+  },
+  {
+   "mode": "cell",
+   "content": "{SUM(khongco)}",
+   "row": null,
+   "out": "0"
+  },
+  {
+   "mode": "cell",
+   "content": "{SUM(ct.sp)}",
+   "row": null,
+   "out": "0"
+  },
+  {
+   "mode": "cell",
+   "content": "{JOIN(ct.sp)}",
+   "row": null,
+   "out": "Bút, Vở, Thước"
+  },
+  {
+   "mode": "cell",
+   "content": "{JOIN(ct.sp, \"/\")}",
+   "row": null,
+   "out": "Bút/Vở/Thước"
+  },
+  {
+   "mode": "cell",
+   "content": "{ct.0.sp}",
+   "row": null,
+   "out": "Bút"
+  },
+  {
+   "mode": "cell",
+   "content": "{ct.sp}",
+   "row": null,
+   "out": ""
+  },
+  {
+   "mode": "cell",
+   "content": "{ct}",
+   "row": null,
+   "out": ""
+  },
+  {
+   "mode": "cell",
+   "content": "{kh}",
+   "row": null,
+   "out": ""
+  },
+  {
+   "mode": "cell",
+   "content": "{IF(sl>2, \"nhiều\", \"ít\")}",
+   "row": 1,
+   "out": "nhiều"
+  },
+  {
+   "mode": "cell",
+   "content": "{IF(sl>2, \"nhiều\", \"ít\")}",
+   "row": 0,
+   "out": "ít"
+  },
+  {
+   "mode": "cell",
+   "content": "{IF(sl>2, \"nhiều\")}",
+   "row": 0,
+   "out": ""
+  },
+  {
+   "mode": "cell",
+   "content": "{if(zero, 1/0, 5)}",
+   "row": null,
+   "out": "5"
+  },
+  {
+   "mode": "cell",
+   "content": "{1/0}",
+   "row": null,
+   "out": ""
+  },
+  {
+   "mode": "cell",
+   "content": "{chu+1}",
+   "row": null,
+   "out": ""
+  },
+  {
+   "mode": "cell",
+   "content": "{chu & 1}",
+   "row": null,
+   "out": "abc1"
+  },
+  {
+   "mode": "cell",
+   "content": "{\"10\"+5}",
+   "row": null,
+   "out": "15"
+  },
+  {
+   "mode": "cell",
+   "content": "{sotext*2}",
+   "row": null,
+   "out": "1000"
+  },
+  {
+   "mode": "cell",
+   "content": "{0.1+0.2}",
+   "row": null,
+   "out": "0.3"
+  },
+  {
+   "mode": "cell",
+   "content": "{0.1+0.2=0.3}",
+   "row": null,
+   "out": "true"
+  },
+  {
+   "mode": "cell",
+   "content": "{2^3^2}",
+   "row": null,
+   "out": "64"
+  },
+  {
+   "mode": "cell",
+   "content": "{-2^2}",
+   "row": null,
+   "out": "-4"
+  },
+  {
+   "mode": "cell",
+   "content": "{2^-1}",
+   "row": null,
+   "out": "0.5"
+  },
+  {
+   "mode": "cell",
+   "content": "{10%4}",
+   "row": null,
+   "out": "2"
+  },
+  {
+   "mode": "cell",
+   "content": "{-7%4}",
+   "row": null,
+   "out": "-3"
+  },
+  {
+   "mode": "cell",
+   "content": "{1/3}",
+   "row": null,
+   "out": "0.3333333333"
+  },
+  {
+   "mode": "cell",
+   "content": "{1+2*3-4/2}",
+   "row": null,
+   "out": "5"
+  },
+  {
+   "mode": "cell",
+   "content": "{(1+2)*3}",
+   "row": null,
+   "out": "9"
+  },
+  {
+   "mode": "cell",
+   "content": "{1+2&3+4}",
+   "row": null,
+   "out": "37"
+  },
+  {
+   "mode": "cell",
+   "content": "{1&2=12}",
+   "row": null,
+   "out": "true"
+  },
+  {
+   "mode": "cell",
+   "content": "{mst=\"0123\"}",
+   "row": null,
+   "out": "true"
+  },
+  {
+   "mode": "cell",
+   "content": "{mst=\"123\"}",
+   "row": null,
+   "out": "false"
+  },
+  {
+   "mode": "cell",
+   "content": "{mst=123}",
+   "row": null,
+   "out": "true"
+  },
+  {
+   "mode": "cell",
+   "content": "{chu=5}",
+   "row": null,
+   "out": "false"
+  },
+  {
+   "mode": "cell",
+   "content": "{\"9\"<\"10\"}",
+   "row": null,
+   "out": "true"
+  },
+  {
+   "mode": "cell",
+   "content": "{\"b\">\"a\"}",
+   "row": null,
+   "out": "true"
+  },
+  {
+   "mode": "cell",
+   "content": "{\"2026-01-05\"<\"2026-02-01\"}",
+   "row": null,
+   "out": "true"
+  },
+  {
+   "mode": "cell",
+   "content": "{rong=\"\"}",
+   "row": null,
+   "out": "true"
+  },
+  {
+   "mode": "cell",
+   "content": "{khong=\"\"}",
+   "row": null,
+   "out": "true"
+  },
+  {
+   "mode": "cell",
+   "content": "{khong=0}",
+   "row": null,
+   "out": "true"
+  },
+  {
+   "mode": "cell",
+   "content": "{khong=false}",
+   "row": null,
+   "out": "true"
+  },
+  {
+   "mode": "cell",
+   "content": "{rong=0}",
+   "row": null,
+   "out": "true"
+  },
+  {
+   "mode": "cell",
+   "content": "{khongco<>\"\"}",
+   "row": null,
+   "out": "false"
+  },
+  {
+   "mode": "cell",
+   "content": "{khongco<5}",
+   "row": null,
+   "out": "true"
+  },
+  {
+   "mode": "cell",
+   "content": "{co=true}",
+   "row": null,
+   "out": "true"
+  },
+  {
+   "mode": "cell",
+   "content": "{co=1}",
+   "row": null,
+   "out": "true"
+  },
+  {
+   "mode": "cell",
+   "content": "{not co}",
+   "row": null,
+   "out": "false"
+  },
+  {
+   "mode": "cell",
+   "content": "{!co}",
+   "row": null,
+   "out": "false"
+  },
+  {
+   "mode": "cell",
+   "content": "{not zero and co}",
+   "row": null,
+   "out": "true"
+  },
+  {
+   "mode": "cell",
+   "content": "{co && sotext>400 || 1/0}",
+   "row": null,
+   "out": "true"
+  },
+  {
+   "mode": "cell",
+   "content": "{co or 1/0}",
+   "row": null,
+   "out": "true"
+  },
+  {
+   "mode": "cell",
+   "content": "{zero and 1/0}",
+   "row": null,
+   "out": "false"
+  },
+  {
+   "mode": "cell",
+   "content": "{AND(co, sotext=500)}",
+   "row": null,
+   "out": "true"
+  },
+  {
+   "mode": "cell",
+   "content": "{OR(zero, rong)}",
+   "row": null,
+   "out": "false"
+  },
+  {
+   "mode": "cell",
+   "content": "{NOT(co)}",
+   "row": null,
+   "out": "false"
+  },
+  {
+   "mode": "cell",
+   "content": "{EMPTY(rong)} {EMPTY(zero)} {EMPTY(khongco)} {EMPTY(chu)}",
+   "row": null,
+   "out": "true true true false"
+  },
+  {
+   "mode": "cell",
+   "content": "{ROUND(1.005,2)} {ROUND(2.5)} {ROUND(-2.5)} {ROUND(1234,-2)} {ROUND(0.49)}",
+   "row": null,
+   "out": "1.01 3 -3 1200 0"
+  },
+  {
+   "mode": "cell",
+   "content": "{FLOOR(-1.5)} {CEIL(1.2)} {ABS(-3)} {ROUND(khongco)}",
+   "row": null,
+   "out": "-2 2 3 "
+  },
+  {
+   "mode": "cell",
+   "content": "{UPPER(\"đơn vị\")} {lower(\"ĐƠN\")} [{TRIM(\" a \")}]",
+   "row": null,
+   "out": "ĐƠN VỊ đơn [a]"
+  },
+  {
+   "mode": "cell",
+   "content": "{CONCAT(\"Số \", sl, \"/\", COUNT(ct))}",
+   "row": 0,
+   "out": "Số 2/3"
+  },
+  {
+   "mode": "cell",
+   "content": "{CONCAT(\"a\", ct.sp)}",
+   "row": null,
+   "out": ""
+  },
+  {
+   "mode": "cell",
+   "content": "{formatNumber(SUM(ct, sl*gia), \"TIEN_NT\")}",
+   "row": null,
+   "out": "46.001,50"
+  },
+  {
+   "mode": "cell",
+   "content": "{formatNumber(sotext)}",
+   "row": null,
+   "out": "500"
+  },
+  {
+   "mode": "cell",
+   "content": "{formatNumber(sl*gia)}",
+   "row": 0,
+   "out": "10.000"
+  },
+  {
+   "mode": "cell",
+   "content": "{formatNumber(chu)}",
+   "row": null,
+   "out": ""
+  },
+  {
+   "mode": "cell",
+   "content": "{formatDate(\"2026-03-04\")}",
+   "row": null,
+   "out": "04/03/2026"
+  },
+  {
+   "mode": "cell",
+   "content": "{formatDate(\"2026-03-04\", 'yyyy')}",
+   "row": null,
+   "out": "2026"
+  },
+  {
+   "mode": "cell",
+   "content": "Ngày {formatDate(chu) & \"!\"}",
+   "row": null,
+   "out": "Ngày !"
+  },
+  {
+   "mode": "cell",
+   "content": "{moneyToWords(SUM(1,2))}",
+   "row": null,
+   "out": "Ba đồng"
+  },
+  {
+   "mode": "cell",
+   "content": "{ma}",
+   "row": null,
+   "out": "b>x}"
+  },
+  {
+   "mode": "cell",
+   "content": "<b>{sp}</b>",
+   "row": 0,
+   "out": "<b>Bút</b>"
+  },
+  {
+   "mode": "cell",
+   "content": "<size={sl}>x",
+   "row": 0,
+   "out": "<size={sl}>x"
+  },
+  {
+   "mode": "cell",
+   "content": "{1+}",
+   "row": null,
+   "out": ""
+  },
+  {
+   "mode": "cell",
+   "content": "{khongcoham(1)}",
+   "row": null,
+   "out": ""
+  },
+  {
+   "mode": "cell",
+   "content": "{IF(1)}",
+   "row": null,
+   "out": ""
+  },
+  {
+   "mode": "cell",
+   "content": "{\"a}",
+   "row": null,
+   "out": ""
+  },
+  {
+   "mode": "cell",
+   "content": "{1 2}",
+   "row": null,
+   "out": ""
+  },
+  {
+   "mode": "cell",
+   "content": "{a b}",
+   "row": null,
+   "out": ""
+  },
+  {
+   "mode": "cell",
+   "content": "{}",
+   "row": null,
+   "out": ""
+  },
+  {
+   "mode": "cell",
+   "content": "x{sl",
+   "row": 0,
+   "out": "x2"
+  },
+  {
+   "mode": "cell",
+   "content": "{((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))}",
+   "row": null,
+   "out": ""
+  },
+  {
+   "mode": "cell",
+   "content": "{true} {null} {TRUE}",
+   "row": null,
+   "out": "true  true"
+  },
+  {
+   "mode": "cell",
+   "content": "{.5+1.}",
+   "row": null,
+   "out": "1.5"
+  },
+  {
+   "mode": "cell",
+   "content": "{1e3+1}",
+   "row": null,
+   "out": "1001"
+  },
+  {
+   "mode": "cell",
+   "content": "{123456789012*10}",
+   "row": null,
+   "out": "1234567890120"
+  },
+  {
+   "mode": "text",
+   "content": "{value}",
+   "value": "kh.ten",
+   "out": "{value}"
+  },
+  {
+   "mode": "text",
+   "content": "{kh.ten}",
+   "value": null,
+   "out": "{kh.ten}"
+  },
+  {
+   "mode": "text",
+   "content": "{formatNumber(tong)}",
+   "value": null,
+   "out": "{formatNumber(tong)}"
+  },
+  {
+   "mode": "text",
+   "content": "{formatNumber(tong*2, \"TIEN\")}",
+   "value": null,
+   "out": "{formatNumber(tong*2, \"TIEN\")}"
+  },
+  {
+   "mode": "text",
+   "content": "{formatNumber(round(tong/2))}",
+   "value": null,
+   "out": "{formatNumber(round(tong/2))}"
+  },
+  {
+   "mode": "text",
+   "content": "{formatDate(kh.ten, \"yyyy\")}",
+   "value": null,
+   "out": "{formatDate(kh.ten, \"yyyy\")}"
+  },
+  {
+   "mode": "text",
+   "content": "{formatNumber(kh.diem*2)}",
+   "value": null,
+   "out": "14"
+  },
+  {
+   "mode": "text",
+   "content": "{formatNumber(ROUND(tong, 0))}",
+   "value": null,
+   "out": "1.234.568"
+  },
+  {
+   "mode": "text",
+   "content": "{formatNumber(SUM(ct.gia))}",
+   "value": null,
+   "out": "24.000"
+  },
+  {
+   "mode": "text",
+   "content": "Chào {IF(value=\"Lan\", \"chị \", \"\") & value}!",
+   "value": "kh.ten",
+   "out": "Chào chị Lan!"
+  },
+  {
+   "mode": "text",
+   "content": "{value & 1}",
+   "value": "khongco",
+   "out": "1"
+  },
+  {
+   "mode": "text",
+   "content": "{tong+1}",
+   "value": null,
+   "out": "1234568.5"
+  },
+  {
+   "mode": "text",
+   "content": "{khongham(tong)}",
+   "value": null,
+   "out": ""
+  },
+  {
+   "mode": "text",
+   "content": "{a-b}",
+   "value": null,
+   "out": ""
+  },
+  {
+   "mode": "text",
+   "content": "{a b}",
+   "value": null,
+   "out": "{a b}"
+  },
+  {
+   "mode": "text",
+   "content": "<b>{IF(co,\"<i>\",\"\")}</b>{ten}",
+   "value": null,
+   "out": "<b>i></b>{ten}"
+  }
+ ]
+}

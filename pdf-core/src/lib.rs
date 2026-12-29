@@ -1,3 +1,5 @@
+pub mod barcode;
+pub mod edges;
 pub mod models;
 
 pub mod renderer;
