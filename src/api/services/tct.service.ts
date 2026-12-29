@@ -48,6 +48,15 @@ interface IFilterInvoice {
     fromDate: string;
     toDate: string;
 }
+/**
+ * Trạng thái xử lý (ttxly) bắt buộc khi tra cứu hóa đơn mua vào. Mỗi lần gọi
+ * chỉ lọc một trạng thái nên phải gọi lần lượt:
+ * 5 - Đã cấp mã hóa đơn.
+ * 6 - Cục thuế đã nhận không mã.
+ * 8 - Cục thuế đã nhận hóa đơn có mã khởi tạo từ máy tính tiền.
+ */
+const PURCHASE_STATUSES = [5, 6, 8];
+
 interface IDataPage {
     datas: any[];
     state: string;
@@ -118,9 +127,16 @@ export const tctService = {
         let url = `https://hoadondientu.gdt.gov.vn/api/query/invoices/sold?sort=tdlap:desc&size=${sizePage}&search=tdlap=ge=${formatDate(filter.fromDate)}T00:00:00;tdlap=le=${formatDate(filter.toDate)}T23:59:59`;
         switch (type) {
             case 1:
-            case 3:
-                url = `https://hoadondientu.gdt.gov.vn/api/query/invoices/purchase?sort=tdlap:desc&size=${sizePage}&search=tdlap=ge=${formatDate(filter.fromDate)}T00:00:00;tdlap=le=${formatDate(filter.toDate)}T23:59:59;ttxly==5`;
-                break;
+            case 3: {
+                url = `https://hoadondientu.gdt.gov.vn/api/query/invoices/purchase?sort=tdlap:desc&size=${sizePage}&search=tdlap=ge=${formatDate(filter.fromDate)}T00:00:00;tdlap=le=${formatDate(filter.toDate)}T23:59:59`;
+                const result: any[] = [];
+                for (const status of PURCHASE_STATUSES) {
+                    if (isCancelled?.()) break;
+                    if (status !== PURCHASE_STATUSES[0]) await sleep();
+                    result.push(...await fetchAll(`${url};ttxly==${status}`, isCancelled));
+                }
+                return result;
+            }
             case 2:
             case 4:
                 url = `https://hoadondientu.gdt.gov.vn/api/query/invoices/sold?sort=tdlap:desc&size=${sizePage}&search=tdlap=ge=${formatDate(filter.fromDate)}T00:00:00;tdlap=le=${formatDate(filter.toDate)}T23:59:59`;

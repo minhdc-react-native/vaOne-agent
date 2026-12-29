@@ -142,6 +142,7 @@ fn pagination_repeats_headers_and_never_splits_a_product_group() {
         287.0,
         320.0,
         false,
+        pdf_core::models::FlowMargins::default(),
     )
     .unwrap();
     assert!(pages.len() > 1);
@@ -180,6 +181,7 @@ fn first_group_near_page_bottom_moves_intact_to_available_space() {
         287.0,
         320.0,
         false,
+        pdf_core::models::FlowMargins::default(),
     )
     .unwrap();
     for page in pages {

@@ -14,6 +14,7 @@ use crate::pagination::{
     paginator::{PageItem, Paginator},
     PageRenderer,
 };
+use crate::table::table_row::TableRow;
 
 pub fn render_bytes<F>(
     docs: Vec<PdfTemplate>,
@@ -305,11 +306,26 @@ fn prepare_report(
 
     let ctx = get_formatter_context(&data);
 
-    let items = LayoutBuilder::build_items(&doc, fonts, &data, ctx.clone())?;
+    let mut items = LayoutBuilder::build_items(&doc, fonts, &data, ctx.clone())?;
 
     let continuous = is_continuous_page(doc.width, doc.height);
+    let margins = doc.flow_margins();
 
-    let (pages, height) = Paginator::paginate(items, doc.width, doc.height, continuous)?;
+    if !continuous {
+        for item in &mut items {
+            if item.fix_position() {
+                continue;
+            }
+            if let PageItem::Table { layout, .. } = item {
+                let room = doc.height - margins.top - margins.bottom;
+                let max = room - layout.header_height();
+                let rows = std::mem::take(&mut layout.rows);
+                layout.rows = TableRow::split_tall_rows(fonts, doc.height, rows, max, &ctx);
+            }
+        }
+    }
+
+    let (pages, height) = Paginator::paginate(items, doc.width, doc.height, continuous, margins)?;
 
     Ok(PreparedReport {
         pages,

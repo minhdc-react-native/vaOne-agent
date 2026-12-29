@@ -1,4 +1,4 @@
-//! Sổ các trang web vaShop đang kết nối và quyền đẩy hóa đơn theo mã số thuế.
+//! Sổ các trang web vaShop, vaOne đang kết nối và quyền đẩy hóa đơn theo mã số thuế.
 
 use std::collections::HashMap;
 use std::sync::{
@@ -18,7 +18,7 @@ use vaone_tax_sync::{models::TaxAccount, worker::WebUploader};
 /// Thời gian chờ web lưu xong một lô; dài hơn thời gian chờ API phía web.
 const SAVE_TIMEOUT: Duration = Duration::from_secs(120);
 
-const WEB_CLOSED: &str = "Trang web vaShop đã đóng";
+const WEB_CLOSED: &str = "Trang web đã đóng";
 
 /// Web đã nhận lô nhưng không lưu được, khác với lỗi kết nối tới trang web.
 #[derive(Debug)]
@@ -32,12 +32,15 @@ impl std::fmt::Display for SaveRejected {
 
 impl std::error::Error for SaveRejected {}
 
-pub const TYPE_APP_SHOP: &str = "vaShop";
+const TYPE_APP_SHOP: &str = "vaShop";
+const TYPE_APP_ONE: &str = "vaOne";
 
 struct Client {
     id: u64,
     tax_code: String,
     store_code: String,
+    /// Mã truy cập (tenant) của trang vaOne; None: trang vaShop.
+    vaone_tenant: Option<String>,
     origin: String,
     connected_at: DateTime<Utc>,
     tx: mpsc::UnboundedSender<String>,
@@ -97,18 +100,33 @@ fn is_app(client: &Client, tax_code: &str, store_code: &str) -> bool {
 
 fn serves(client: &Client, account: &TaxAccount) -> bool {
     client.tax_code == account.tax_code
-        && is_target_store(account, &client.store_code)
+        && is_target_store(account, &client.store_code, client.vaone_tenant.as_deref())
         // Không đăng nhập thẳng được thì web là đường gửi duy nhất: vẫn thử lại.
         && (!client.save_failed || account.app_auth_blocked)
 }
 
-/// Tài khoản được khai báo tự động đồng bộ về đúng cửa hàng này hay không.
-/// Hai cửa hàng có thể dùng chung một mã số thuế.
-pub fn is_target_store(account: &TaxAccount, store_code: &str) -> bool {
-    let access_code = account.access_code.as_deref().unwrap_or("").trim();
-    account.type_app == TYPE_APP_SHOP
-        && !access_code.is_empty()
-        && access_code.eq_ignore_ascii_case(store_code.trim())
+/// Tài khoản được khai báo tự động đồng bộ về đúng nơi trang web đang mở hay không.
+/// Hai cửa hàng (đơn vị) có thể dùng chung một mã số thuế.
+/// - vaShop: `store_code` là mã cửa hàng, trùng mã truy cập của tài khoản.
+/// - vaOne (có `vaone_tenant`): `store_code` là mã đơn vị, chỉ duy nhất trong một
+///   tenant nên phải đúng cả mã truy cập lẫn đơn vị.
+pub fn is_target_store(
+    account: &TaxAccount,
+    store_code: &str,
+    vaone_tenant: Option<&str>,
+) -> bool {
+    let same = |declared: &Option<String>, web: &str| {
+        let declared = declared.as_deref().unwrap_or("").trim();
+        !declared.is_empty() && declared.eq_ignore_ascii_case(web.trim())
+    };
+    match vaone_tenant {
+        None => account.type_app == TYPE_APP_SHOP && same(&account.access_code, store_code),
+        Some(tenant) => {
+            account.type_app == TYPE_APP_ONE
+                && same(&account.access_code, tenant)
+                && same(&account.org_unit, store_code)
+        }
+    }
 }
 
 /// Web có được tự đẩy hóa đơn của mã số thuế này không, khi cả tray và web đều
@@ -118,9 +136,15 @@ pub fn is_target_store(account: &TaxAccount, store_code: &str) -> bool {
 ///   (tạm dừng dịch vụ, tắt tài khoản), nếu không hóa đơn sẽ không ai đẩy.
 /// - Tray bật sang nơi khác: web không đẩy, kể cả lúc tray tạm dừng, vì mỗi hóa
 ///   đơn chỉ được đồng bộ về một nơi và người dùng đã chọn nơi đó.
-pub fn web_can_sync(account: &TaxAccount, store_code: &str, service_running: bool) -> bool {
+pub fn web_can_sync(
+    account: &TaxAccount,
+    store_code: &str,
+    vaone_tenant: Option<&str>,
+    service_running: bool,
+) -> bool {
     !account.auto_sync
-        || (is_target_store(account, store_code) && !(account.enabled && service_running))
+        || (is_target_store(account, store_code, vaone_tenant)
+            && !(account.enabled && service_running))
 }
 
 impl WebSyncHub {
@@ -172,10 +196,21 @@ impl WebSyncHub {
             .map(|c| c.id)
     }
 
+    /// Mã truy cập vaOne của tab mới nhất; None khi là trang vaShop.
+    pub fn vaone_tenant(&self, tax_code: &str, store_code: &str) -> Option<String> {
+        self.lock()
+            .clients
+            .iter()
+            .rev()
+            .find(|c| is_app(c, tax_code, store_code))
+            .and_then(|c| c.vaone_tenant.clone())
+    }
+
     pub fn connect(
         &self,
         tax_code: &str,
         store_code: &str,
+        vaone_tenant: Option<&str>,
         origin: &str,
         tx: mpsc::UnboundedSender<String>,
     ) -> u64 {
@@ -185,6 +220,7 @@ impl WebSyncHub {
             id,
             tax_code: tax_code.to_string(),
             store_code: store_code.to_string(),
+            vaone_tenant: vaone_tenant.map(str::to_string),
             origin: origin.to_string(),
             connected_at: Utc::now(),
             tx,
@@ -282,7 +318,7 @@ impl WebSyncHub {
         match tokio::time::timeout(SAVE_TIMEOUT, result).await {
             Ok(Ok(Ok(()))) => Ok(()),
             Ok(Ok(Err(error))) => Err(SaveRejected(error).into()),
-            Ok(Err(_)) => Err(anyhow!("Trang web vaShop đã đóng khi đang lưu hóa đơn")),
+            Ok(Err(_)) => Err(anyhow!("Trang web đã đóng khi đang lưu hóa đơn")),
             Err(_) => {
                 self.lock().waiting.remove(&request_id);
                 Err(anyhow!("Web không phản hồi khi lưu hóa đơn"))

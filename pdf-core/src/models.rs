@@ -53,7 +53,57 @@ pub struct PdfTemplate {
     pub height: f32,
     #[serde(rename = "backgroundImage")]
     pub background_image: Option<String>,
+    /// Lề trang (px). Mẫu cũ không có thì dùng lề mặc định.
+    #[serde(default)]
+    pub margins: Option<PageMargins>,
     pub elements: Vec<Element>,
+}
+
+/// Lề trái, phải chỉ dùng khi thiết kế; khi in chỉ cần lề trên, dưới để sang trang.
+#[derive(Debug, Deserialize, Clone, Copy, Default)]
+pub struct PageMargins {
+    #[serde(default)]
+    pub top: Option<f32>,
+    #[serde(default)]
+    pub bottom: Option<f32>,
+}
+
+/// Lề trên, dưới đã kiểm tra. Cùng quy tắc với `resolveMargins` trong
+/// pdf/margins.ts của ai-print-template-designer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FlowMargins {
+    pub top: f32,
+    pub bottom: f32,
+}
+
+impl Default for FlowMargins {
+    fn default() -> Self {
+        use crate::pagination::constants::{DEFAULT_MARGIN_BOTTOM, DEFAULT_MARGIN_TOP};
+        Self {
+            top: DEFAULT_MARGIN_TOP,
+            bottom: DEFAULT_MARGIN_BOTTOM,
+        }
+    }
+}
+
+impl PdfTemplate {
+    pub fn flow_margins(&self) -> FlowMargins {
+        let default = FlowMargins::default();
+        let Some(m) = self.margins else {
+            return default;
+        };
+        let pick = |v: Option<f32>, or: f32| v.filter(|v| v.is_finite() && *v >= 0.0).unwrap_or(or);
+        let own = FlowMargins {
+            top: pick(m.top, default.top),
+            bottom: pick(m.bottom, default.bottom),
+        };
+        // Lề chiếm quá nửa trang thì không còn chỗ in nội dung.
+        if own.top + own.bottom > self.height / 2.0 {
+            default
+        } else {
+            own
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -264,6 +314,11 @@ pub struct ElementStyle {
 
     #[serde(rename = "fixPosition")]
     pub fix_position: Option<bool>,
+
+    /// Các đối tượng cùng giá trị này được giữ trên một trang (khối chữ ký...).
+    #[serde(default)]
+    #[serde(rename = "keepGroup")]
+    pub keep_group: Option<String>,
 }
 
 impl ElementStyle {
@@ -294,6 +349,7 @@ impl Default for ElementStyle {
             margin_left: None,
             margin_bottom: None,
             fix_position: None,
+            keep_group: None,
         }
     }
 }
@@ -375,10 +431,13 @@ pub struct GridElement {
     #[serde(default)]
     pub style: Option<ElementStyle>,
 
-    pub visible: Option<bool>,
-}
-impl GridElement {
-    pub fn translate_y(&mut self, dy: f32) {
-        self.y += dy;
-    }
+    /// {"columns":[{"width":"1fr"}],"rows":[{"height":"40px"}]}
+    #[serde(default)]
+    #[serde(rename = "gridConfig")]
+    pub grid_config: Option<serde_json::Value>,
+
+    /// Để dạng thô: kích thước của đối tượng con có thể là "auto", "100%".
+    #[serde(default)]
+    #[serde(rename = "childElements")]
+    pub child_elements: Vec<serde_json::Value>,
 }

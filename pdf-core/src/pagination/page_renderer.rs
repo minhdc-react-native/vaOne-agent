@@ -124,12 +124,8 @@ impl PageRenderer {
                         let _ = render_image(doc, &mut ops, &layout, page_height);
                     }
 
-                    PageItem::Grid {
-                        element: _,
-                        layout: _,
-                    } => {
-                        // TODO
-                    }
+                    // Paginator đã tách Grid thành chữ, ảnh, khung và đường kẻ.
+                    PageItem::Grid { .. } => {}
                 }
             }
             // pdf_pages.push(PdfPage::new(

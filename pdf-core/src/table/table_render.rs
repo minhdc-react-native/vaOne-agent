@@ -88,6 +88,9 @@ impl TableRenderer {
         if cell.is_row && !cell.auto_height {
             TextLayout::clip_to_height(fonts, &text, &mut layout);
         }
+        if let Some((from, count)) = cell.lines {
+            layout.lines = layout.lines.into_iter().skip(from).take(count).collect();
+        }
         text::draw_text(ops, &fonts, &text, &layout, page_height);
     }
 

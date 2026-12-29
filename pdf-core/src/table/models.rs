@@ -234,4 +234,7 @@ pub struct TableCellLayout {
     pub is_row: bool,
     /// Theo `TableColumn::auto_height`, chỉ có tác dụng với dòng dữ liệu.
     pub auto_height: bool,
+    /// Ô của một dòng bị tách qua nhiều trang chỉ in các dòng chữ `(từ, số dòng)`.
+    #[serde(default)]
+    pub lines: Option<(usize, usize)>,
 }

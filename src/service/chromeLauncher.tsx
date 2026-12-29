@@ -20,15 +20,19 @@ interface Browser {
     connects: boolean;
 }
 
-/** Địa chỉ trang web đã nhập lần trước, nhớ theo từng địa chỉ API. */
-const storageKey = (urlApi: string) => `chromeLauncherWebUrl:${urlApi}`;
+/**
+ * Địa chỉ trang web đã nhập lần trước, nhớ theo từng địa chỉ API.
+ * vaOne dùng khóa riêng: bản cũ gợi ý và ghi nhớ nhầm cổng của vaShop.
+ */
+const storageKey = (urlApi: string, typeApp: TypeApp) =>
+    `chromeLauncherWebUrl:${typeApp === "vaOne" ? "vaOne:" : ""}${urlApi}`;
 
-/** Trang web cài riêng thường chạy ở cổng này, cùng máy chủ với API. */
-const WEB_PORT = 8089;
+/** Cổng thường dùng của trang web cài riêng, cùng máy chủ với API. */
+const webPort = (typeApp: TypeApp) => (typeApp === "vaOne" ? 8090 : 8089);
 
-function defaultWebUrl(urlApi: string) {
+function defaultWebUrl(urlApi: string, typeApp: TypeApp) {
     try {
-        return `http://${new URL(urlApi).hostname}:${WEB_PORT}`;
+        return `http://${new URL(urlApi).hostname}:${webPort(typeApp)}`;
     } catch {
         return "http://";
     }
@@ -88,7 +92,7 @@ function LauncherForm({ value, browsers }: { value: FormValue; browsers: Browser
 
 /** Hỏi địa chỉ trang web và trình duyệt rồi tạo trên Desktop file mở web cho hệ điều hành đang chạy. */
 export async function createChromeLauncher(urlApi: string, typeApp: TypeApp) {
-    const key = storageKey(urlApi.trim());
+    const key = storageKey(urlApi.trim(), typeApp);
 
     try {
         const browsers = await invoke<Browser[]>("get_launcher_browsers");
@@ -101,7 +105,7 @@ export async function createChromeLauncher(urlApi: string, typeApp: TypeApp) {
         }
 
         const value: FormValue = {
-            webUrl: localStorage.getItem(key) ?? defaultWebUrl(urlApi.trim()),
+            webUrl: localStorage.getItem(key) ?? defaultWebUrl(urlApi.trim(), typeApp),
             browserId: browsers[0].id,
         };
         const confirmed = await dialog.question(

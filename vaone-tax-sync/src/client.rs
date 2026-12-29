@@ -32,6 +32,21 @@ const URL_SCO_DETAIL: &str = "https://hoadondientu.gdt.gov.vn/api/sco-query/invo
 
 const PAGE_SIZE: usize = 50;
 
+/// Trạng thái xử lý (ttxly) bắt buộc khi tra cứu hóa đơn mua vào. Mỗi lần gọi
+/// chỉ lọc một trạng thái nên phải gọi lần lượt:
+/// 5 - Đã cấp mã hóa đơn.
+/// 6 - Cục thuế đã nhận không mã.
+/// 8 - Cục thuế đã nhận hóa đơn có mã khởi tạo từ máy tính tiền.
+const PURCHASE_STATUSES: [u8; 3] = [5, 6, 8];
+
+/// Các bộ lọc ttxly cần gọi; hóa đơn bán ra (loại 2, 4) không lọc.
+fn status_filters(invoice_type: u8) -> Vec<Option<u8>> {
+    match invoice_type {
+        1 | 3 => PURCHASE_STATUSES.into_iter().map(Some).collect(),
+        _ => vec![None],
+    }
+}
+
 // pub async fn request_delay(delay_ms: u64) {
 //     let duration =
 //         rand::rng().random_range(delay_ms.saturating_sub(100)..=delay_ms.saturating_add(100));
@@ -120,7 +135,7 @@ impl TaxClient {
         })
     }
 
-    fn invoice_url(invoice_type: u8, from: &str, to: &str) -> Result<String> {
+    fn invoice_url(invoice_type: u8, status: Option<u8>, from: &str, to: &str) -> Result<String> {
         let search = format!("tdlap=ge={}T00:00:00;tdlap=le={}T23:59:59", from, to);
 
         let base = match invoice_type {
@@ -131,10 +146,9 @@ impl TaxClient {
             _ => bail!("Invalid invoice type: {}", invoice_type),
         };
 
-        let search = if invoice_type == 1 || invoice_type == 3 {
-            format!("{};ttxly==5", search)
-        } else {
-            search
+        let search = match status {
+            Some(status) => format!("{search};ttxly=={status}"),
+            None => search,
         };
 
         Ok(format!(
@@ -293,9 +307,6 @@ impl TaxClient {
             let from = current.format("%d/%m/%Y").to_string();
             let to = month_end.format("%d/%m/%Y").to_string();
 
-            let base_url = Self::invoice_url(invoice_type, &from, &to)?;
-
-            let mut state: Option<String> = None;
             let mut page = 0;
 
             // Thông báo bắt đầu tải tháng.
@@ -308,129 +319,134 @@ impl TaxClient {
                 page,
             });
 
-            loop {
-                if self.cancel.is_cancelled() {
-                    return Err(TaxSyncError::Api("Sync cancelled".to_string()).into());
-                }
+            for status in status_filters(invoice_type) {
+                let base_url = Self::invoice_url(invoice_type, status, &from, &to)?;
+                let mut state: Option<String> = None;
 
-                page += 1;
+                loop {
+                    if self.cancel.is_cancelled() {
+                        return Err(TaxSyncError::Api("Sync cancelled".to_string()).into());
+                    }
 
-                // Thông báo đang tải trang API.
-                on_progress(FetchAllProgress {
-                    completed_months,
-                    total_months,
-                    total_invoices: result.len(),
-                    current_from: from.clone(),
-                    current_to: to.clone(),
-                    page,
-                });
+                    page += 1;
 
-                let captcha = if invoice_type == 3 || invoice_type == 4 {
-                    let captcha = get_captcha(
-                        &self.http,
-                        &self.request_queue,
-                        &self.tax_code,
-                        &self.cancel,
-                    )
-                    .await?;
+                    // Thông báo đang tải trang API.
+                    on_progress(FetchAllProgress {
+                        completed_months,
+                        total_months,
+                        total_invoices: result.len(),
+                        current_from: from.clone(),
+                        current_to: to.clone(),
+                        page,
+                    });
 
-                    // Giải captcha bằng hàm do ứng dụng cung cấp.
-                    let captcha_value = solve_captcha(&captcha.cvalue).await?;
-                    let captcha_value = captcha_value.trim();
-
-                    if captcha_value.is_empty() {
-                        return Err(TaxSyncError::Authentication(
-                            "Đáp án captcha rỗng".to_string(),
+                    let captcha = if invoice_type == 3 || invoice_type == 4 {
+                        let captcha = get_captcha(
+                            &self.http,
+                            &self.request_queue,
+                            &self.tax_code,
+                            &self.cancel,
                         )
-                        .into());
+                        .await?;
+
+                        // Giải captcha bằng hàm do ứng dụng cung cấp.
+                        let captcha_value = solve_captcha(&captcha.cvalue).await?;
+                        let captcha_value = captcha_value.trim();
+
+                        if captcha_value.is_empty() {
+                            return Err(TaxSyncError::Authentication(
+                                "Đáp án captcha rỗng".to_string(),
+                            )
+                            .into());
+                        }
+
+                        Some((captcha.ckey, captcha_value.to_string()))
+                    } else {
+                        None
+                    };
+
+                    let captcha_headers: Vec<(&str, &str)> = match captcha.as_ref() {
+                        Some((ckey, cvalue)) => {
+                            vec![("ckey", ckey.as_str()), ("cvalue", cvalue.as_str())]
+                        }
+                        None => vec![],
+                    };
+
+                    let mut url = url::Url::parse(&base_url)
+                        .map_err(|e| TaxSyncError::Authentication(e.to_string()))?;
+
+                    {
+                        let mut query = url.query_pairs_mut();
+
+                        if let Some(cursor) = state.as_ref() {
+                            query.append_pair("state", cursor);
+                        }
+
+                        if let Some((ckey, cvalue)) = captcha.as_ref() {
+                            query.append_pair("ckey", ckey);
+                            query.append_pair("cvalue", cvalue);
+                        }
                     }
 
-                    Some((captcha.ckey, captcha_value.to_string()))
-                } else {
-                    None
-                };
+                    let request_url = url.to_string();
 
-                let captcha_headers: Vec<(&str, &str)> = match captcha.as_ref() {
-                    Some((ckey, cvalue)) => {
-                        vec![("ckey", ckey.as_str()), ("cvalue", cvalue.as_str())]
+                    // Gọi API.
+                    let response = match self
+                        .get_json(&request_url, token, Some(&captcha_headers))
+                        .await
+                    {
+                        Ok(response) => response,
+
+                        Err(err) => {
+                            eprintln!("Request URL: {request_url}");
+                            eprintln!("Captcha headers: {:?}", captcha_headers);
+
+                            return Err(err);
+                        }
+                    };
+
+                    if self.cancel.is_cancelled() {
+                        return Err(TaxSyncError::Api("Sync cancelled".to_string()).into());
                     }
-                    None => vec![],
-                };
 
-                let mut url = url::Url::parse(&base_url)
-                    .map_err(|e| TaxSyncError::Authentication(e.to_string()))?;
+                    // Nhận dữ liệu hóa đơn của trang hiện tại.
+                    if let Some(items) = response["datas"].as_array() {
+                        // eprintln!("invoices: {:?}", items);
+                        result.extend(items.iter().cloned());
+                        let today = vietnam_today().await?;
+                        let today_string = today.format("%Y-%m-%d").to_string();
 
-                {
-                    let mut query = url.query_pairs_mut();
+                        if let Some(item) = items.last() {
+                            if invoice_date_vietnam(item)? == today_string {
+                                let invoice_key = invoice_key(item)?;
 
-                    if let Some(cursor) = state.as_ref() {
-                        query.append_pair("state", cursor);
-                    }
-
-                    if let Some((ckey, cvalue)) = captcha.as_ref() {
-                        query.append_pair("ckey", ckey);
-                        query.append_pair("cvalue", cvalue);
-                    }
-                }
-
-                let request_url = url.to_string();
-
-                // Gọi API.
-                let response = match self
-                    .get_json(&request_url, token, Some(&captcha_headers))
-                    .await
-                {
-                    Ok(response) => response,
-
-                    Err(err) => {
-                        eprintln!("Request URL: {request_url}");
-                        eprintln!("Captcha headers: {:?}", captcha_headers);
-
-                        return Err(err);
-                    }
-                };
-
-                if self.cancel.is_cancelled() {
-                    return Err(TaxSyncError::Api("Sync cancelled".to_string()).into());
-                }
-
-                // Nhận dữ liệu hóa đơn của trang hiện tại.
-                if let Some(items) = response["datas"].as_array() {
-                    // eprintln!("invoices: {:?}", items);
-                    result.extend(items.iter().cloned());
-                    let today = vietnam_today().await?;
-                    let today_string = today.format("%Y-%m-%d").to_string();
-
-                    if let Some(item) = items.last() {
-                        if invoice_date_vietnam(item)? == today_string {
-                            let invoice_key = invoice_key(item)?;
-
-                            if invoice_db.invoice_today_exists(
-                                tax_code,
-                                invoice_type,
-                                &invoice_key,
-                            )? {
-                                break;
+                                if invoice_db.invoice_today_exists(
+                                    tax_code,
+                                    invoice_type,
+                                    &invoice_key,
+                                )? {
+                                    break;
+                                }
                             }
                         }
                     }
-                }
-                // Cập nhật tiến trình sau mỗi trang.
-                on_progress(FetchAllProgress {
-                    completed_months,
-                    total_months,
-                    total_invoices: result.len(),
-                    current_from: from.clone(),
-                    current_to: to.clone(),
-                    page,
-                });
+                    // Cập nhật tiến trình sau mỗi trang.
+                    on_progress(FetchAllProgress {
+                        completed_months,
+                        total_months,
+                        total_invoices: result.len(),
+                        current_from: from.clone(),
+                        current_to: to.clone(),
+                        page,
+                    });
 
-                // Kiểm tra cursor phân trang.
-                match response["state"].as_str() {
-                    Some(next) if !next.is_empty() => {
-                        state = Some(next.to_owned());
+                    // Kiểm tra cursor phân trang.
+                    match response["state"].as_str() {
+                        Some(next) if !next.is_empty() => {
+                            state = Some(next.to_owned());
+                        }
+                        _ => break,
                     }
-                    _ => break,
                 }
             }
 
@@ -647,6 +663,34 @@ mod tests {
         cut.truncate(cut.len() / 2);
         for bytes in [Vec::new(), b"{}".to_vec(), b"<html></html>".to_vec(), cut] {
             assert!(xml_from_zip(bytes, 1).is_err());
+        }
+    }
+
+    #[test]
+    fn purchase_lists_are_fetched_once_per_status() {
+        let searches = |invoice_type: u8| -> Vec<String> {
+            status_filters(invoice_type)
+                .into_iter()
+                .map(|status| {
+                    let url =
+                        TaxClient::invoice_url(invoice_type, status, "01/12/2026", "31/12/2026")
+                            .unwrap();
+                    let url = url::Url::parse(&url).unwrap();
+                    let search = url.query_pairs().find(|(name, _)| name == "search");
+                    search.unwrap().1.into_owned()
+                })
+                .collect()
+        };
+        let dates = "tdlap=ge=01/12/2026T00:00:00;tdlap=le=31/12/2026T23:59:59";
+
+        for invoice_type in [1, 3] {
+            assert_eq!(
+                searches(invoice_type),
+                [5, 6, 8].map(|status| format!("{dates};ttxly=={status}"))
+            );
+        }
+        for invoice_type in [2, 4] {
+            assert_eq!(searches(invoice_type), [dates]);
         }
     }
 

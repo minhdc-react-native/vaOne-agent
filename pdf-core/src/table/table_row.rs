@@ -5,7 +5,7 @@ use crate::utils::resolve_value;
 use crate::{
     fonts::PdfFonts,
     layout::TextLayout,
-    models::{ElementStyle, TextElement},
+    models::{ElementStyle, TextElement, TextLayoutResult},
     table::{
         models::{TableCellLayout, TableColumn, TableElement, TableRowLayout},
         table_layout::TableLayoutEngine,
@@ -164,6 +164,7 @@ impl TableRow {
             style,
             is_row: true,
             auto_height: column.auto_height.unwrap_or(true),
+            lines: None,
         }
     }
 
@@ -196,6 +197,147 @@ impl TableRow {
         FORMATTERS.call(&ctx, formatter, &args).unwrap_or_default()
     }
 
+    /// Dòng cao hơn `max` được chia thành nhiều phần, mỗi phần cao không quá `max`:
+    /// trước hết tách giữa các dòng in của một bản ghi, sau đó tách giữa các dòng chữ.
+    pub fn split_tall_rows(
+        fonts: &PdfFonts,
+        page_height: f32,
+        rows: Vec<TableRowLayout>,
+        max: f32,
+        ctx: &FormatterContext,
+    ) -> Vec<TableRowLayout> {
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            if row.height <= max {
+                out.push(row);
+                continue;
+            }
+            // Các ô cùng Y thuộc cùng một dòng in.
+            let mut lines = Vec::<TableRowLayout>::new();
+            for cell in row.cells {
+                match lines.last_mut() {
+                    Some(line) if (line.y - cell.y).abs() < 0.01 => line.cells.push(cell),
+                    _ => lines.push(TableRowLayout {
+                        y: cell.y,
+                        height: cell.height,
+                        cells: vec![cell],
+                    }),
+                }
+            }
+            let mut current: Option<TableRowLayout> = None;
+            for line in lines {
+                if line.height > max {
+                    out.extend(current.take());
+                    out.extend(Self::split_line(fonts, page_height, line, max, ctx));
+                    continue;
+                }
+                match current.as_mut() {
+                    Some(c) if c.height + line.height <= max => {
+                        c.height += line.height;
+                        c.cells.extend(line.cells);
+                    }
+                    _ => {
+                        out.extend(current.take());
+                        current = Some(line);
+                    }
+                }
+            }
+            out.extend(current);
+        }
+        out
+    }
+
+    fn split_line(
+        fonts: &PdfFonts,
+        page_height: f32,
+        line: TableRowLayout,
+        max: f32,
+        ctx: &FormatterContext,
+    ) -> Vec<TableRowLayout> {
+        // 3px đệm của khối chữ và 3px đệm của ô, như measure_row_height.
+        const PADDING: f32 = 6.0;
+        let heights: Vec<Vec<f32>> = line
+            .cells
+            .iter()
+            .map(|cell| {
+                Self::measure_cell(fonts, page_height, cell, ctx)
+                    .lines
+                    .iter()
+                    .map(|l| l.font_size * crate::text::LINE_HEIGHT)
+                    .collect()
+            })
+            .collect();
+        let mut next = vec![0; line.cells.len()];
+        let mut out = Vec::new();
+        while next.iter().zip(&heights).any(|(n, h)| *n < h.len()) {
+            let mut part = line.clone();
+            part.height = PADDING;
+            for ((cell, from), lines) in part.cells.iter_mut().zip(&mut next).zip(&heights) {
+                let mut used = 0.0;
+                let count = lines[*from..]
+                    .iter()
+                    .take_while(|h| {
+                        used += **h;
+                        used <= max - PADDING
+                    })
+                    .count()
+                    .max(1)
+                    .min(lines.len() - *from);
+                // Cột tắt tự giãn đã có "…" riêng, chỉ in ở phần đầu.
+                cell.lines = if cell.auto_height || *from > 0 {
+                    Some((*from, count))
+                } else {
+                    None
+                };
+                let height: f32 = lines[*from..*from + count].iter().sum();
+                part.height = part.height.max(height + PADDING);
+                *from += count;
+            }
+            for cell in &mut part.cells {
+                cell.height = part.height;
+            }
+            out.push(part);
+        }
+        out
+    }
+
+    /// Dàn chữ của một ô với đúng bề rộng khi in.
+    fn measure_cell(
+        fonts: &PdfFonts,
+        page_height: f32,
+        cell: &TableCellLayout,
+        ctx: &FormatterContext,
+    ) -> TextLayoutResult {
+        let text = TextElement {
+            name: None,
+            x: 0.0,
+            y: 0.0,
+            // Match TableRenderer's horizontal inset when wrapping text.
+            width: (cell.width - 4.0).max(0.0),
+            height: 0.0,
+            content: cell.content.clone(),
+            field_name: None,
+            style: Some(cell.style.clone()),
+            auto_height: Some(true),
+            visible_if: None,
+        };
+
+        let mut layout = TextLayout::layout(
+            fonts,
+            page_height,
+            &text,
+            &serde_json::json!({}),
+            ctx.clone(),
+        );
+
+        // Cột tắt tự giãn chỉ giữ chỗ cho một dòng chữ.
+        if !cell.auto_height && layout.lines.len() > 1 {
+            layout.height -= TextLayout::lines_height(&layout.lines[1..]);
+            layout.lines.truncate(1);
+        }
+        layout
+    }
+
     fn measure_row_height(
         fonts: &PdfFonts,
         page_height: f32,
@@ -205,32 +347,7 @@ impl TableRow {
         let mut max_height = DEFAULT_ROW_HEIGHT;
 
         for cell in cells {
-            let text = TextElement {
-                name: None,
-                x: 0.0,
-                y: 0.0,
-                // Match TableRenderer's horizontal inset when wrapping text.
-                width: (cell.width - 4.0).max(0.0),
-                height: 0.0,
-                content: cell.content.clone(),
-                field_name: None,
-                style: Some(cell.style.clone()),
-                auto_height: Some(true),
-                visible_if: None,
-            };
-
-            let mut layout = TextLayout::layout(
-                fonts,
-                page_height,
-                &text,
-                &serde_json::json!({}),
-                ctx.clone(),
-            );
-
-            // Cột tắt tự giãn chỉ giữ chỗ cho một dòng chữ.
-            if !cell.auto_height && layout.lines.len() > 1 {
-                layout.height -= TextLayout::lines_height(&layout.lines[1..]);
-            }
+            let layout = Self::measure_cell(fonts, page_height, cell, &ctx);
 
             // padding trên + dưới
             let cell_height = layout.height + 3.0;

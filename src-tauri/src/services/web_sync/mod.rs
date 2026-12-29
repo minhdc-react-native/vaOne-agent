@@ -1,4 +1,4 @@
-//! Kết nối với trang web vaShop mở trên cùng máy (ws://127.0.0.1:15682/web-sync).
+//! Kết nối với trang web vaShop, vaOne mở trên cùng máy (ws://127.0.0.1:15682/web-sync).
 //!
 //! Web gửi `{ id, type, data }`, nhận `{ type: "reply", id, ok, data | error }`.
 //! Tin đầu tiên phải là `hello` kèm mã số thuế; kết nối chỉ đọc được dữ liệu
@@ -43,7 +43,7 @@ use hub::{is_target_store, web_can_sync, WebSyncHub};
 
 /// Các trang web được phép đọc hóa đơn. Mọi trang khác bị từ chối vì server
 /// này nghe trên máy người dùng, trang nào mở trong trình duyệt cũng gọi được.
-const WEB_ORIGINS: &[&str] = &["https://web.vashop.vn"];
+const WEB_ORIGINS: &[&str] = &["https://web.vashop.vn", "https://web.vaone.vn"];
 
 /// Trang web dev, chỉ bản debug của tray cho phép: http không mã hóa nên có thể
 /// bị chèn mã trên đường truyền, không được mở cho máy khách hàng.
@@ -221,7 +221,10 @@ struct Request {
 #[serde(rename_all = "camelCase")]
 struct Hello {
     tax_code: String,
+    /// Mã cửa hàng vaShop hoặc mã đơn vị vaOne.
     store_code: String,
+    /// Chỉ trang vaOne gửi: mã truy cập đã đăng nhập, để trống nếu không biết.
+    tenant_code: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -262,6 +265,8 @@ pub(crate) struct Session {
     client_id: u64,
     tax_code: String,
     store_code: String,
+    /// Mã truy cập (tenant) của trang vaOne; None: trang vaShop.
+    vaone_tenant: Option<String>,
     db: Database,
     invoices: InvoiceDatabaseManager,
     hub: Arc<WebSyncHub>,
@@ -323,6 +328,7 @@ pub(crate) fn tray_session(app: &AppHandle, tax_code: String, store_code: String
     let hub = hub();
     Session {
         client_id: hub.next_id(),
+        vaone_tenant: hub.vaone_tenant(&tax_code, &store_code),
         tax_code,
         store_code,
         db: app.state::<Database>().inner().clone(),
@@ -356,9 +362,16 @@ async fn hello(
 
     let hub = hub();
     let new_session = Session {
-        client_id: hub.connect(&tax_code, &hello.store_code, origin, tx.clone()),
+        client_id: hub.connect(
+            &tax_code,
+            &hello.store_code,
+            hello.tenant_code.as_deref(),
+            origin,
+            tx.clone(),
+        ),
         tax_code,
         store_code: hello.store_code,
+        vaone_tenant: hello.tenant_code,
         db: db.inner().clone(),
         invoices: invoices.inner().clone(),
         hub,
@@ -472,7 +485,12 @@ impl Session {
     }
 
     fn web_can_sync(&self, account: &TaxAccount) -> bool {
-        web_can_sync(account, &self.store_code, self.hub.service_running())
+        web_can_sync(
+            account,
+            &self.store_code,
+            self.vaone_tenant.as_deref(),
+            self.hub.service_running(),
+        )
     }
 
     pub(crate) fn invoice_db(&self) -> Result<InvoiceDatabase, ApiError> {
@@ -508,8 +526,9 @@ impl Session {
             "enabled": account.enabled,
             "autoSync": account.auto_sync,
             "typeApp": account.type_app,
-            // Tự động đồng bộ về chính cửa hàng đang mở hay về nơi khác.
-            "autoSyncHere": account.auto_sync && is_target_store(&account, &self.store_code),
+            // Tự động đồng bộ về chính cửa hàng (đơn vị) đang mở hay về nơi khác.
+            "autoSyncHere": account.auto_sync
+                && is_target_store(&account, &self.store_code, self.vaone_tenant.as_deref()),
             "webCanSync": self.web_can_sync(&account),
             "authError": account.auth_blocked.then(|| account.last_auth_error.unwrap_or_default()),
             // SQLite lưu giờ UTC dạng "YYYY-MM-DD HH:MM:SS".

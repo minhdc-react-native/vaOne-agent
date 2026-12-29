@@ -54,9 +54,10 @@ fn fixture(auto_sync: bool) -> Fixture {
     hub.set_service_running(true);
     let (tx, rx) = mpsc::unbounded_channel();
     let session = Session {
-        client_id: hub.connect(TAX, "SHOP01", "https://web.vashop.vn", tx),
+        client_id: hub.connect(TAX, "SHOP01", None, "https://web.vashop.vn", tx),
         tax_code: TAX.into(),
         store_code: "SHOP01".into(),
+        vaone_tenant: None,
         db,
         invoices,
         hub,
@@ -67,7 +68,10 @@ fn fixture(auto_sync: bool) -> Fixture {
 #[test]
 fn only_known_web_origins_may_connect() {
     assert!(origin_allowed("https://web.vashop.vn"));
+    assert!(origin_allowed("https://web.vaone.vn"));
     for origin in [
+        "http://web.vaone.vn",
+        "https://web.vaone.vn.evil.com",
         "http://web.vashop.vn",
         "https://web.vashop.vn.evil.com",
         "https://evil.com",
@@ -185,7 +189,7 @@ fn activity_reaches_only_pages_of_that_tax_code() {
 
     let mut f = fixture(false);
     let (tx, mut other) = mpsc::unbounded_channel();
-    f.session.hub.connect("999", "SHOP09", "https://web.vashop.vn", tx);
+    f.session.hub.connect("999", "SHOP09", None, "https://web.vashop.vn", tx);
     f.session.hub.broadcast(TAX, &activity_message(true, &store.running_of(TAX)));
 
     let message: Value = serde_json::from_str(&f.rx.try_recv().unwrap()).unwrap();
@@ -269,6 +273,59 @@ fn web_takes_over_only_when_tray_cannot_sync_to_this_store() {
     assert_eq!(can_sync(), true);
 }
 
+/// vaOne: trang web gửi mã đơn vị kèm mã truy cập, phải đúng cả hai.
+#[test]
+fn vaone_web_takes_over_like_vashop() {
+    let f = fixture(true);
+    let hub = f.session.hub.clone();
+    hub.disconnect(f.session.client_id);
+    let set = |sql: &str| f.session.db.connect().unwrap().execute(sql, []).unwrap();
+    set("UPDATE tax_accounts SET type_app = 'vaOne', access_code = '0101234567', org_unit = 'VP'");
+    let open = |tenant: Option<&str>, unit: &str| Session {
+        client_id: hub.connect(TAX, unit, tenant, "https://web.vaone.vn", mpsc::unbounded_channel().0),
+        store_code: unit.into(),
+        vaone_tenant: tenant.map(str::to_string),
+        ..f.session.clone()
+    };
+    let ready = || hub.is_ready(&f.session.account().unwrap().unwrap());
+    let pull = |s: &Session| s.handle("pullInvoices", json!({ "keys": [key("a")] }));
+
+    // Khác đơn vị, khác tenant, chưa biết tenant hoặc không phải trang vaOne: không nhận.
+    hub.set_service_running(false);
+    for (tenant, unit) in [
+        (Some("0101234567"), "CN1"),
+        (Some("0109999999"), "VP"),
+        (Some(""), "VP"),
+        (None, "VP"),
+        (None, "0101234567"),
+    ] {
+        let s = open(tenant, unit);
+        let stats = s.stats().unwrap();
+        assert_eq!(stats["autoSyncHere"], false, "{tenant:?} {unit}");
+        assert_eq!(stats["webCanSync"], false, "{tenant:?} {unit}");
+        assert_eq!(pull(&s).unwrap_err().code, "AUTO_SYNC_ON");
+        assert!(!ready(), "{tenant:?} {unit}");
+        hub.disconnect(s.client_id);
+    }
+
+    // Tray tạm dừng: web đẩy thay. Tray chạy lại: web nhường, tray gửi qua trang đang mở.
+    let s = open(Some("0101234567"), "vp");
+    assert_eq!(hub.vaone_tenant(TAX, "VP").as_deref(), Some("0101234567"));
+    assert_eq!(s.stats().unwrap()["webCanSync"], true);
+    assert_eq!(pull(&s).unwrap()["keys"], json!([key("a")]));
+    s.handle("markResult", json!({ "keys": [], "success": false })).unwrap();
+    hub.set_service_running(true);
+    let stats = s.stats().unwrap();
+    assert_eq!((&stats["autoSyncHere"], &stats["webCanSync"]), (&json!(true), &json!(false)));
+    assert_eq!(pull(&s).unwrap_err().code, "AUTO_SYNC_ON");
+    assert!(ready());
+
+    // Trang vaOne không nhận hóa đơn của tài khoản vaShop dù trùng mã.
+    set("UPDATE tax_accounts SET type_app = 'vaShop', access_code = 'VP'");
+    assert_eq!(s.stats().unwrap()["autoSyncHere"], false);
+    assert!(!ready());
+}
+
 #[tokio::test]
 async fn tray_panel_syncs_through_open_web() {
     let mut f = fixture(false);
@@ -312,7 +369,7 @@ async fn tray_panel_is_refused_while_auto_sync_is_on() {
 fn tabs_of_one_store_count_as_one_web_app() {
     let hub = WebSyncHub::default();
     let connect = |tax: &str, store: &str| {
-        hub.connect(tax, store, "https://web.vashop.vn", mpsc::unbounded_channel().0)
+        hub.connect(tax, store, None, "https://web.vashop.vn", mpsc::unbounded_channel().0)
     };
     connect(TAX, "shop01");
     let newest = connect(TAX, "SHOP01");

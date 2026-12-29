@@ -285,12 +285,52 @@ pub fn draw_line(
     );
 }
 
+/// Bỏ các trường null để serde lấy giá trị mặc định cho riêng trường đó,
+/// thay vì cả config bị loại.
+fn remove_nulls(value: &mut Value) {
+    if let Value::Object(map) = value {
+        map.retain(|_, v| !v.is_null());
+        map.values_mut().for_each(remove_nulls);
+    }
+}
+
+/// Tên tiền mặc định ("đồng"/"dong") chỉ đúng với VND. Ngoại tệ thiếu tên thì
+/// dùng mã tiền, để số tiền bằng chữ không bị ghi nhầm thành đồng.
+fn fill_currency_names(config: &mut Value) {
+    let Some(currency) = config.get_mut("currency").and_then(Value::as_object_mut) else {
+        return;
+    };
+
+    let code = currency
+        .get("code")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|code| !code.is_empty() && !code.eq_ignore_ascii_case("VND"))
+        .map(str::to_string);
+
+    for key in ["currencyNameVN", "currencyNameEN"] {
+        let blank = match currency.get(key) {
+            None | Some(Value::Null) => true,
+            Some(Value::String(name)) => name.trim().is_empty(),
+            _ => false,
+        };
+        if blank {
+            // null: remove_nulls sẽ bỏ đi để lấy tên mặc định của VND.
+            currency.insert(key.to_string(), code.clone().map_or(Value::Null, Value::String));
+        }
+    }
+}
+
 pub fn get_formatter_context(data: &Value) -> FormatterContext {
     let Some(config) = data.get("config") else {
         return FormatterContext::default();
     };
 
-    match serde_json::from_value::<FormatterContext>(config.clone()) {
+    let mut cleaned = config.clone();
+    fill_currency_names(&mut cleaned);
+    remove_nulls(&mut cleaned);
+
+    match serde_json::from_value::<FormatterContext>(cleaned) {
         Ok(ctx) => ctx,
         Err(err) => {
             eprintln!("Failed to deserialize FormatterContext: {err}");

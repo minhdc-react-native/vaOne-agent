@@ -1527,7 +1527,7 @@ mod tests {
 
     fn connect(hub: &WebSyncHub) -> (u64, mpsc::UnboundedReceiver<String>) {
         let (tx, rx) = mpsc::unbounded_channel();
-        (hub.connect(TAX, "SHOP01", "https://web.vashop.vn", tx), rx)
+        (hub.connect(TAX, "SHOP01", None, "https://web.vashop.vn", tx), rx)
     }
 
     #[test]

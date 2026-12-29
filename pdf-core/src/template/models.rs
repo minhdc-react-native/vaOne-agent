@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct FormatterContext {
     pub continuous_page: Option<bool>,
 
@@ -64,7 +64,7 @@ impl Default for CurrencyConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct DecimalConfig {
     pub display_zero: String,
     pub thousand_separator: String,
@@ -79,7 +79,7 @@ pub struct DecimalConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct CurrencyConfig {
     pub code: String,
 

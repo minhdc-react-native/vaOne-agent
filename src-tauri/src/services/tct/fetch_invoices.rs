@@ -9,24 +9,42 @@ use crate::services::local_server::types::SourceInvoice;
 use crate::services::update::update_progress;
 use crate::utils::public::navigate_to_route;
 
-fn get_url(invoice_type: u8, from_date: &str, to_date: &str) -> String {
+/// Trạng thái xử lý (ttxly) bắt buộc khi tra cứu hóa đơn mua vào. Mỗi lần gọi
+/// chỉ lọc một trạng thái nên phải gọi lần lượt:
+/// 5 - Đã cấp mã hóa đơn.
+/// 6 - Cục thuế đã nhận không mã.
+/// 8 - Cục thuế đã nhận hóa đơn có mã khởi tạo từ máy tính tiền.
+const PURCHASE_STATUSES: [u8; 3] = [5, 6, 8];
+
+/// Các bộ lọc ttxly cần gọi; hóa đơn bán ra (loại 2, 4) không lọc.
+fn status_filters(invoice_type: u8) -> Vec<Option<u8>> {
+    match invoice_type {
+        1 | 3 => PURCHASE_STATUSES.into_iter().map(Some).collect(),
+        _ => vec![None],
+    }
+}
+
+fn get_url(invoice_type: u8, status: Option<u8>, from_date: &str, to_date: &str) -> String {
     let size_page = 50;
 
-    let search = format!(
+    let mut search = format!(
         "tdlap=ge={}T00:00:00;tdlap=le={}T23:59:59",
         from_date, to_date
     );
+    if let Some(status) = status {
+        search.push_str(&format!(";ttxly=={status}"));
+    }
 
     match invoice_type {
         // 1: Mua vào
         // 3: Mua vào MTT
         1 => format!(
-            "https://hoadondientu.gdt.gov.vn/api/query/invoices/purchase?sort=tdlap:desc&size={}&search={};ttxly==5",
+            "https://hoadondientu.gdt.gov.vn/api/query/invoices/purchase?sort=tdlap:desc&size={}&search={}",
             size_page,
             search
         ),
         3 => format!(
-            "https://hoadondientu.gdt.gov.vn/api/sco-query/invoices/purchase?sort=tdlap:desc&size={}&search={};ttxly==5",
+            "https://hoadondientu.gdt.gov.vn/api/sco-query/invoices/purchase?sort=tdlap:desc&size={}&search={}",
             size_page,
             search
         ),
@@ -60,13 +78,7 @@ async fn fetch_all_invoices(
 
     let end = NaiveDate::parse_from_str(&to_date, "%Y-%m-%d").map_err(|e| e.to_string())?;
 
-    let invoice_types = match invoice_type {
-        1 => vec![1],
-        2 => vec![2],
-        3 => vec![3],
-        4 => vec![4],
-        _ => vec![invoice_type],
-    };
+    let statuses = status_filters(invoice_type);
 
     while current <= end {
         if cancel.load(Ordering::Relaxed) {
@@ -85,8 +97,8 @@ async fn fetch_all_invoices(
         let from = current.format("%d/%m/%Y").to_string();
         let to = month_end.format("%d/%m/%Y").to_string();
 
-        for current_type in invoice_types.clone() {
-            let url = get_url(current_type, &from, &to);
+        for &status in &statuses {
+            let url = get_url(invoice_type, status, &from, &to);
             let mut state: Option<String> = None;
             let mut has_more = true;
 

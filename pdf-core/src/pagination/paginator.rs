@@ -1,6 +1,10 @@
 use crate::{
     models::*,
-    pagination::{page::PageLayout, pagination_context::PaginationContext},
+    pagination::{
+        grid_layout::GridLayout,
+        page::PageLayout,
+        plan::{plan_pages, PlanItem},
+    },
     table::models::{TableElement, TableLayoutResult},
 };
 #[derive(Debug, Clone)]
@@ -37,336 +41,213 @@ pub enum PageItem {
 
     Grid {
         element: GridElement,
-        layout: GridElement,
+        layout: GridLayout,
     },
 }
 
 impl PageItem {
     pub fn visible(&self) -> bool {
         match self {
-            Self::Text { element: _, layout } => layout.visible.unwrap_or(true),
-            Self::Table { element: _, layout } => layout.visible.unwrap_or(true),
-            Self::Line { element: _, layout } => layout.visible.unwrap_or(true),
-            Self::Rect { element: _, layout } => layout.visible.unwrap_or(true),
-            Self::Circle { element: _, layout } => layout.visible.unwrap_or(true),
-            Self::Image { element: _, layout } => layout.visible.unwrap_or(true),
-            Self::Grid { element: _, layout } => layout.visible.unwrap_or(true),
-            _ => true,
+            Self::Text { layout, .. } => layout.visible.unwrap_or(true),
+            Self::Table { layout, .. } => layout.visible.unwrap_or(true),
+            Self::Line { layout, .. }
+            | Self::Rect { layout, .. }
+            | Self::Circle { layout, .. }
+            | Self::Image { layout, .. } => layout.visible.unwrap_or(true),
+            Self::Grid { layout, .. } => layout.visible,
         }
     }
 
-    pub fn name(&self) -> Option<String> {
+    pub fn style(&self) -> Option<&ElementStyle> {
         match self {
-            Self::Text { element, .. } => element.clone().name,
-            Self::Table { element, .. } => element.clone().name,
-            Self::Line { element, .. } => element.clone().name,
-            Self::Rect { element, .. } => element.clone().name,
-            Self::Circle { element, .. } => element.clone().name,
-            Self::Image { element, .. } => element.clone().name,
-            Self::Grid { element, .. } => element.clone().name,
-        }
-    }
-    pub fn x(&self) -> f32 {
-        match self {
-            Self::Text { element: _, layout } => layout.x,
-            Self::Table { element: _, layout } => layout.x,
-            Self::Line { element: _, layout } => layout.x,
-            Self::Rect { element: _, layout } => layout.x,
-            Self::Circle { element: _, layout } => layout.x,
-            Self::Image { element: _, layout } => layout.x,
-            Self::Grid { element: _, layout } => layout.x,
-        }
-    }
-    pub fn design_x(&self) -> f32 {
-        match self {
-            Self::Text { element, .. } => element.x,
-            Self::Table { element, .. } => element.x,
-            Self::Line { element, .. } => element.x,
-            Self::Rect { element, .. } => element.x,
-            Self::Circle { element, .. } => element.x,
-            Self::Image { element, .. } => element.x,
-            Self::Grid { element, .. } => element.x,
+            Self::Text { element, .. } => element.style.as_ref(),
+            Self::Table { element, .. } => element.style.as_ref(),
+            Self::Line { element, .. }
+            | Self::Rect { element, .. }
+            | Self::Circle { element, .. }
+            | Self::Image { element, .. } => element.style.as_ref(),
+            Self::Grid { element, .. } => element.style.as_ref(),
         }
     }
 
-    pub fn y(&self) -> f32 {
+    /// Khung trong thiết kế: x, y, rộng, cao.
+    fn design_box(&self) -> (f32, f32, f32, f32) {
         match self {
-            Self::Text { element: _, layout } => layout.y,
-            Self::Table { element: _, layout } => layout.y,
-            Self::Line { element: _, layout } => layout.y,
-            Self::Rect { element: _, layout } => layout.y,
-            Self::Circle { element: _, layout } => layout.y,
-            Self::Image { element: _, layout } => layout.y,
-            Self::Grid { element: _, layout } => layout.y,
-        }
-    }
-    pub fn design_y(&self) -> f32 {
-        match self {
-            Self::Text { element, .. } => element.y,
-            Self::Table { element, .. } => element.y,
-            Self::Line { element, .. } => element.y,
-            Self::Rect { element, .. } => element.y,
-            Self::Circle { element, .. } => element.y,
-            Self::Image { element, .. } => element.y,
-            Self::Grid { element, .. } => element.y,
+            Self::Text { element: e, .. } => (e.x, e.y, e.width, e.height),
+            Self::Table { element: e, .. } => (e.x, e.y, e.width, e.height),
+            Self::Line { element: e, .. }
+            | Self::Rect { element: e, .. }
+            | Self::Circle { element: e, .. }
+            | Self::Image { element: e, .. } => (e.x, e.y, e.width, e.height),
+            Self::Grid { element: e, .. } => (e.x, e.y, e.width, e.height),
         }
     }
 
+    pub fn width(&self) -> f32 {
+        self.design_box().2
+    }
+
+    /// Chiều cao thật khi in.
     pub fn height(&self) -> f32 {
         match self {
-            Self::Text { element: _, layout } => layout.height,
-            Self::Table { element: _, layout } => layout.height,
-            Self::Line { element: _, layout } => layout.height,
-            Self::Rect { element: _, layout } => layout.height,
-            Self::Circle { element: _, layout } => layout.height,
-            Self::Image { element: _, layout } => layout.height,
-            Self::Grid { element: _, layout } => layout.height,
-        }
-    }
-    pub fn design_height(&self) -> f32 {
-        match self {
-            Self::Text { element, .. } => element.height,
-            Self::Table { element, .. } => element.height,
-            Self::Line { element, .. } => element.height,
-            Self::Rect { element, .. } => element.height,
-            Self::Circle { element, .. } => element.height,
-            Self::Image { element, .. } => element.height,
-            Self::Grid { element, .. } => element.height,
+            Self::Text { layout, .. } => layout.height,
+            Self::Table { layout, .. } => layout.header_height() + layout.rows_height(),
+            Self::Line { layout, .. }
+            | Self::Rect { layout, .. }
+            | Self::Circle { layout, .. }
+            | Self::Image { layout, .. } => layout.height,
+            Self::Grid { layout, .. } => layout.units.iter().map(|u| u.height).sum(),
         }
     }
 
     pub fn fix_position(&self) -> bool {
+        self.style().map_or(false, ElementStyle::fix_position)
+    }
+
+    /// Đặt đối tượng vào vị trí in. Khung, nền của chữ đi cùng chữ và cao theo chữ.
+    pub fn move_to(&mut self, x: f32, y: f32) {
         match self {
-            Self::Text { element, .. } => element
-                .style
-                .as_ref()
-                .map_or(false, ElementStyle::fix_position),
-            Self::Table { element, .. } => element
-                .style
-                .as_ref()
-                .map_or(false, ElementStyle::fix_position),
-            Self::Line { element, .. } => element
-                .style
-                .as_ref()
-                .map_or(false, ElementStyle::fix_position),
-            Self::Rect { element, .. } => element
-                .style
-                .as_ref()
-                .map_or(false, ElementStyle::fix_position),
-            Self::Circle { element, .. } => element
-                .style
-                .as_ref()
-                .map_or(false, ElementStyle::fix_position),
-            Self::Image { element, .. } => element
-                .style
-                .as_ref()
-                .map_or(false, ElementStyle::fix_position),
-            Self::Grid { element, .. } => element
-                .style
-                .as_ref()
-                .map_or(false, ElementStyle::fix_position),
+            Self::Text { element, layout } => {
+                element.x = x;
+                element.y = y;
+                layout.x = x;
+                layout.y = y;
+                if element.auto_height.unwrap_or(false) {
+                    element.height = layout.height;
+                }
+            }
+            Self::Line { layout, .. }
+            | Self::Rect { layout, .. }
+            | Self::Circle { layout, .. }
+            | Self::Image { layout, .. } => {
+                layout.x = x;
+                layout.y = y;
+            }
+            // Bảng và Grid được đặt theo từng phần, xem Paginator.
+            Self::Table { .. } | Self::Grid { .. } => {}
         }
     }
 
-    pub fn set_y(&mut self, y: f32) {
-        match self {
-            Self::Text { element: _, layout } => layout.y = y,
-            Self::Table { element: _, layout } => layout.y = y,
-            Self::Line { element: _, layout } => layout.y = y,
-            Self::Rect { element: _, layout } => layout.y = y,
-            Self::Circle { element: _, layout } => layout.y = y,
-            Self::Image { element: _, layout } => layout.y = y,
-            Self::Grid { element: _, layout } => layout.y = y,
+    fn move_down(&mut self, dy: f32) {
+        let (x, y) = match self {
+            Self::Text { layout, .. } => (layout.x, layout.y),
+            Self::Line { layout, .. }
+            | Self::Rect { layout, .. }
+            | Self::Circle { layout, .. }
+            | Self::Image { layout, .. } => (layout.x, layout.y),
+            Self::Table { .. } | Self::Grid { .. } => return,
+        };
+        self.move_to(x, y + dy);
+    }
+
+    fn plan(&self) -> PlanItem {
+        let (x, y, width, height) = self.design_box();
+        let (rows, header) = match self {
+            Self::Table { layout, .. } => (
+                Some(layout.rows.iter().map(|r| r.height).collect()),
+                layout.header_height(),
+            ),
+            Self::Grid { layout, .. } => {
+                (Some(layout.units.iter().map(|u| u.height).collect()), 0.0)
+            }
+            _ => (None, 0.0),
+        };
+        PlanItem {
+            x,
+            y,
+            width,
+            height,
+            actual: self.height(),
+            rows,
+            header,
+            content: matches!(
+                self,
+                Self::Text { .. } | Self::Table { .. } | Self::Grid { .. }
+            ),
+            visible: self.visible(),
+            fixed: self.fix_position() && !matches!(self, Self::Table { .. }),
+            floating: self.fix_position() && matches!(self, Self::Table { .. }),
+            group: self.style().and_then(|s| s.keep_group.clone()),
         }
-    }
-
-    pub fn translate_y(&mut self, dy: f32) {
-        match self {
-            Self::Text { element: _, layout } => {
-                layout.translate_y(dy);
-            }
-
-            Self::Table { element: _, layout } => {
-                layout.translate_y(dy);
-            }
-
-            Self::Line { element: _, layout }
-            | Self::Rect { element: _, layout }
-            | Self::Circle { element: _, layout }
-            | Self::Image { element: _, layout } => {
-                layout.translate_y(dy);
-            }
-
-            Self::Grid { element: _, layout } => {
-                layout.translate_y(dy);
-            }
-        }
-    }
-
-    pub fn bottom(&self) -> f32 {
-        self.y() + self.height()
-    }
-    pub fn design_bottom(&self) -> f32 {
-        self.design_y() + self.design_height()
     }
 }
 pub struct Paginator;
 
 impl Paginator {
+    /// `items` đã xếp theo Y. Trả về các trang và chiều cao trang (giấy cuộn cắt
+    /// theo nội dung).
     pub fn paginate(
         items: Vec<PageItem>,
         _page_width: f32,
         page_height: f32,
         continuous: bool,
+        margins: FlowMargins,
     ) -> anyhow::Result<(Vec<PageLayout>, f32)> {
-        let mut ctx = PaginationContext::new(page_height);
+        let plan: Vec<PlanItem> = items.iter().map(PageItem::plan).collect();
+        let slots = plan_pages(&plan, page_height, continuous, margins);
 
-        for item in items {
-            if !item.visible() {
-                ctx.previous_design_bottom = item.design_bottom();
-                continue;
-            }
-            let fix_position = item.fix_position();
+        let mut pages = Vec::<PageLayout>::new();
+        let mut max_bottom = 0.0_f32;
+        let count = slots.iter().flatten().map(|s| s.page + 1).max();
+        for index in 0..count.unwrap_or(0) {
+            pages.push(PageLayout::new(index));
+        }
+
+        for (item, slots) in items.into_iter().zip(slots) {
             match item {
                 PageItem::Table { element, layout } => {
-                    Self::paginate_table(element, layout, &mut ctx, continuous, fix_position);
-                }
-
-                mut item => {
-                    if fix_position {
-                        // Không thay đổi vị trí của item
-                        ctx.current_y = item.bottom();
-                    } else {
-                        let spacing = item.design_y() - ctx.previous_design_bottom;
-                        ctx.current_y += spacing;
-
-                        let next_height = item.height();
-                        let available_height = ctx.page_height - ctx.margin_bottom;
-
-                        if !continuous
-                            && ctx.current_y + next_height > available_height
-                            && !ctx.current_page.is_empty()
-                        {
-                            ctx.new_page();
+                    let template = layout.empty_body();
+                    let mut rows = layout.rows.into_iter();
+                    for slot in slots {
+                        let mut table = template.clone();
+                        table.translate_y(slot.y - table.y);
+                        for row in rows.by_ref().take(slot.to - slot.from) {
+                            table.push_row(row);
                         }
-
-                        let diff = ctx.current_y - item.y();
-
-                        item.translate_y(diff);
-
-                        ctx.current_y = item.bottom();
+                        if table.headers.is_empty() && table.rows.is_empty() {
+                            continue;
+                        }
+                        table.recalc_height();
+                        max_bottom = max_bottom.max(table.bottom());
+                        let mut element = element.clone();
+                        element.y = table.y;
+                        element.height = table.height;
+                        pages[slot.page].push(PageItem::Table {
+                            element,
+                            layout: table,
+                        });
                     }
-
-                    ctx.previous_design_bottom = item.design_bottom();
-                    ctx.current_page.push(item);
+                }
+                PageItem::Grid { layout, .. } => {
+                    let mut units = layout.units.into_iter();
+                    for slot in slots {
+                        let mut y = slot.y;
+                        for unit in units.by_ref().take(slot.to - slot.from) {
+                            for mut child in unit.items {
+                                child.move_down(y);
+                                pages[slot.page].push(child);
+                            }
+                            y += unit.height;
+                        }
+                        max_bottom = max_bottom.max(y);
+                    }
+                }
+                mut item => {
+                    for slot in slots {
+                        let x = item.design_box().0;
+                        item.move_to(x, slot.y);
+                        max_bottom = max_bottom.max(slot.y + item.height());
+                        pages[slot.page].push(item.clone());
+                    }
                 }
             }
         }
-        let ctx_margin_bottom = ctx.margin_bottom;
-        let pages = ctx.finish();
+
         let height = if continuous {
-            let mut max_bottom = 0.0;
-
-            for page in &pages {
-                for item in &page.items {
-                    let bottom = match item {
-                        PageItem::Table { layout, .. } => layout.bottom(),
-                        _ => item.bottom(),
-                    };
-
-                    if bottom > max_bottom {
-                        max_bottom = bottom;
-                    }
-                }
-            }
-
-            max_bottom + ctx_margin_bottom
+            max_bottom + margins.bottom
         } else {
             page_height
         };
         Ok((pages, height))
-    }
-
-    fn paginate_table(
-        element: TableElement,
-        layout: TableLayoutResult,
-        ctx: &mut PaginationContext,
-        continuous: bool,
-        fix_position: bool,
-    ) {
-        let design_bottom = element.y + element.height;
-        let header_height = layout.header_height();
-
-        // Một row còn lớn hơn cả trang thì hiện tại chưa hỗ trợ split
-        if layout
-            .rows
-            .iter()
-            .any(|r| r.height > ctx.page_height - header_height)
-        {
-            panic!("Table row is higher than available page height.");
-        }
-
-        let template = layout.empty_body();
-        let rows = layout.rows;
-
-        let spacing = element.y - ctx.previous_design_bottom;
-        ctx.current_y += spacing;
-
-        let mut table = template.clone();
-        table.translate_y(ctx.current_y - table.y);
-
-        for row in rows {
-            let next_height = table.height + row.height;
-            let available_height = ctx.page_height - ctx.margin_bottom;
-
-            if !fix_position
-                && !continuous
-                && ctx.current_y + next_height > available_height
-                && (!table.rows.is_empty()
-                    || !ctx.current_page.is_empty()
-                    || ctx.current_y > ctx.margin_top)
-            {
-                if !table.rows.is_empty() {
-                    table.recalc_height();
-
-                    let mut table_element = element.clone();
-                    table_element.y = table.y;
-
-                    if !fix_position {
-                        table_element.height = table.height;
-                    }
-
-                    ctx.current_page.push(PageItem::Table {
-                        element: table_element,
-                        layout: table,
-                    });
-                }
-
-                ctx.new_page();
-
-                table = template.clone();
-                table.translate_y(ctx.current_y - table.y);
-            }
-
-            table.push_row(row);
-        }
-
-        if !table.rows.is_empty() {
-            table.recalc_height();
-
-            let mut table_element = element;
-            table_element.y = table.y;
-
-            if !fix_position {
-                table_element.height = table.height;
-                ctx.current_y = table.bottom();
-                ctx.previous_design_bottom = design_bottom;
-            }
-
-            ctx.current_page.push(PageItem::Table {
-                element: table_element,
-                layout: table,
-            });
-        }
     }
 }
