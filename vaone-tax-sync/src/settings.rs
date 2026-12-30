@@ -179,6 +179,11 @@ impl Database {
         self.save_setting(WEB_ORIGINS_KEY, &raw)
     }
 
+    /// Origin mọi trang web cài riêng đã khai báo, kể cả khi không có tài khoản.
+    pub fn declared_web_origins(&self) -> Result<Vec<String>> {
+        Ok(self.web_origins()?.into_values().collect())
+    }
+
     /// Origin các trang web cài riêng mà vẫn còn tài khoản khai báo đường dẫn API.
     pub fn active_web_origins(&self) -> Result<Vec<String>> {
         let origins = self.web_origins()?;
@@ -293,6 +298,7 @@ mod tests {
 
         db.save_web_origin("http://api:1/", "http://web:1").unwrap();
         assert!(db.active_web_origins().unwrap().is_empty());
+        assert_eq!(db.declared_web_origins().unwrap(), ["http://web:1"]);
 
         run("INSERT INTO tax_accounts (tax_code, username, password_key, start_date, url_api)
              VALUES ('1', 'u', 'k', '2026-12-01', ' http://api:1 ')");
@@ -301,6 +307,7 @@ mod tests {
         // Đổi địa chỉ web thì địa chỉ cũ hết hiệu lực.
         db.save_web_origin("http://api:1", "http://web:2").unwrap();
         assert_eq!(db.active_web_origins().unwrap(), ["http://web:2"]);
+        assert_eq!(db.declared_web_origins().unwrap(), ["http://web:2"]);
 
         run("UPDATE tax_accounts SET url_api = NULL");
         assert!(db.active_web_origins().unwrap().is_empty());

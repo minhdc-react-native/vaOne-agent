@@ -99,6 +99,7 @@ fn dev_web_origin_only_in_debug_build() {
 
 #[test]
 fn declared_web_origin_allowed_while_account_uses_it() {
+    let _guard = lock_origins_for_test();
     let f = fixture(false);
     let db = &f.session.db;
     let set_api = |url: Option<&str>| {
@@ -113,6 +114,8 @@ fn declared_web_origin_allowed_while_account_uses_it() {
 
     set_api(None);
     assert!(!origin_allowed("http://10.9.8.7:8089"));
+    assert!(print_allowed("http://10.9.8.7:8089"));
+    assert!(!print_allowed("http://10.9.8.7:8089.evil.com"));
     set_api(Some("http://10.9.8.7:30333/"));
     assert!(origin_allowed("http://10.9.8.7:8089"));
     for origin in [

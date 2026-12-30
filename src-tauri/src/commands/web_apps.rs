@@ -120,7 +120,8 @@ pub async fn sync_invoices_via_web(
 pub struct ChromeLauncher {
     /// Tên file vừa tạo trên Desktop.
     file: String,
-    /// Trang web đã kết nối được chưa; chưa thì cần lưu tài khoản với đường dẫn API này.
+    /// false: trang web mới chỉ in được, muốn đồng bộ hóa đơn thì cần lưu tài khoản
+    /// với đường dẫn API này.
     origin_allowed: bool,
 }
 

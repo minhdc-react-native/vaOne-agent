@@ -13,6 +13,17 @@ use tower_http::cors::CorsLayer;
 /// Giao diện của chính plugin: macOS/Linux và Windows.
 const TRAY_ORIGINS: &[&str] = &["tauri://localhost", "http://tauri.localhost"];
 
+/// Các đường phục vụ in: trang web cài riêng đã khai báo gọi được dù chưa có tài khoản.
+/// Không thêm đường nào đọc hóa đơn, token hay điều khiển plugin vào đây.
+const PRINT_PATHS: &[&str] = &[
+    "/ping",
+    "/get_printer",
+    "/render_pdf",
+    "/pdf_info",
+    "/print_pdf",
+    "/open_drawer",
+];
+
 pub fn router() -> Router {
     Router::new()
         .route("/ping", get(handlers::ping))
@@ -37,7 +48,10 @@ pub fn router() -> Router {
 async fn require_known_origin(request: Request, next: Next) -> Result<Response, StatusCode> {
     match request_origin(request.headers()) {
         Some(origin)
-            if web_sync::origin_allowed(&origin) || TRAY_ORIGINS.contains(&origin.as_str()) =>
+            if web_sync::origin_allowed(&origin)
+                || TRAY_ORIGINS.contains(&origin.as_str())
+                || (PRINT_PATHS.contains(&request.uri().path())
+                    && web_sync::print_allowed(&origin)) =>
         {
             Ok(next.run(request).await)
         }
@@ -51,6 +65,42 @@ mod tests {
     use reqwest::Method;
 
     /// Không gọi /exit, /message... bằng origin hợp lệ để test không có tác dụng phụ.
+    #[tokio::test]
+    async fn declared_page_without_account_only_prints() {
+        crate::state::init_ws_state();
+        let dir = std::env::temp_dir().join(format!("vaone-print-{}", uuid::Uuid::new_v4()));
+        let db = vaone_tax_sync::database::Database::new(dir.join("test.sqlite3")).unwrap();
+        let origin = "http://10.1.2.3:8090";
+        db.save_web_origin("http://10.1.2.3:30333", origin).unwrap();
+        let _guard = web_sync::lock_origins_for_test();
+        web_sync::reload_custom_origins(&db);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, router()).await });
+        let status = |method: Method, path: &str| {
+            let request = reqwest::Client::new()
+                .request(method, format!("{base}{path}"))
+                .header("origin", origin)
+                .send();
+            async move { request.await.unwrap().status().as_u16() }
+        };
+
+        assert_eq!(status(Method::GET, "/ping").await, 200);
+        // Body rỗng nên không in gì; chỉ cần qua được bước kiểm tra trang web.
+        for path in ["/render_pdf", "/pdf_info"] {
+            assert_ne!(status(Method::POST, path).await, 403, "{path}");
+        }
+        for path in ["/ws", "/web-sync"] {
+            assert_eq!(status(Method::GET, path).await, 403, "{path}");
+        }
+        for path in ["/sync_token", "/message", "/open_tray_page", "/exit"] {
+            assert_eq!(status(Method::POST, path).await, 403, "{path}");
+        }
+        server.abort();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[tokio::test]
     async fn every_route_rejects_unknown_pages() {
         crate::state::init_ws_state();

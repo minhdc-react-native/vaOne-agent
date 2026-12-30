@@ -9,7 +9,7 @@ import type { TypeApp } from "./taxAccountService";
 
 interface ChromeLauncher {
     file: string;
-    /** false: chưa có tài khoản nào lưu đường dẫn API này nên web chưa kết nối được. */
+    /** false: chưa có tài khoản nào lưu đường dẫn API này nên web chỉ in được, chưa đồng bộ hóa đơn. */
     originAllowed: boolean;
 }
 
@@ -124,8 +124,8 @@ export async function createChromeLauncher(urlApi: string, typeApp: TypeApp) {
         localStorage.setItem(key, value.webUrl.trim());
         showNotification({ type: "success", message: `Đã tạo trên Desktop: ${file}` });
         if (!originAllowed) showNotification({
-            type: "warning",
-            message: "Bạn cần lưu tài khoản với đường dẫn API này thì trang web mới kết nối được với plugin.",
+            type: "info",
+            message: "Trang web đã in được qua plugin. Nếu muốn đồng bộ hóa đơn thì cần lưu thêm tài khoản với đường dẫn API này.",
             duration: 15000,
         });
     } catch (error) {

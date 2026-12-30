@@ -53,19 +53,39 @@ const DEV_WEB_ORIGINS: &[&str] = &["http://118.71.49.147:8089"];
 /// cho phép ở mọi bản. Hết tài khoản dùng đường dẫn API đó thì tự bỏ.
 static CUSTOM_ORIGINS: RwLock<Vec<String>> = RwLock::new(Vec::new());
 
+/// Mọi trang web cài riêng đã khai báo: chỉ được in, không cần tài khoản.
+static PRINT_ORIGINS: RwLock<Vec<String>> = RwLock::new(Vec::new());
+
 /// Đọc lại các trang web cài riêng: khi khởi động và khi tài khoản đổi.
 pub fn reload_custom_origins(db: &Database) {
     // Không đọc được thì không cho trang nào, an toàn hơn giữ danh sách cũ.
-    let origins = db.active_web_origins().unwrap_or_else(|e| {
-        eprintln!("[web-sync] Không đọc được danh sách trang web cài riêng: {e}");
-        Vec::new()
-    });
-    *CUSTOM_ORIGINS.write().unwrap_or_else(|e| e.into_inner()) = origins;
+    for (list, origins) in [
+        (&CUSTOM_ORIGINS, db.active_web_origins()),
+        (&PRINT_ORIGINS, db.declared_web_origins()),
+    ] {
+        let origins = origins.unwrap_or_else(|e| {
+            eprintln!("[web-sync] Không đọc được danh sách trang web cài riêng: {e}");
+            Vec::new()
+        });
+        *list.write().unwrap_or_else(|e| e.into_inner()) = origins;
+    }
 }
 
-fn is_custom_origin(origin: &str) -> bool {
-    let origins = CUSTOM_ORIGINS.read().unwrap_or_else(|e| e.into_inner());
+/// Danh sách trang web là biến chung: các test ghi vào phải chạy lần lượt.
+#[cfg(test)]
+pub(crate) fn lock_origins_for_test() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn contains(list: &RwLock<Vec<String>>, origin: &str) -> bool {
+    let origins = list.read().unwrap_or_else(|e| e.into_inner());
     origins.iter().any(|o| o == origin)
+}
+
+/// Được gọi các đường in. Rộng hơn `origin_allowed`: không cần có tài khoản.
+pub(crate) fn print_allowed(origin: &str) -> bool {
+    origin_allowed(origin) || contains(&PRINT_ORIGINS, origin)
 }
 
 /// Số hóa đơn tối đa web lấy trong một lần.
@@ -167,7 +187,7 @@ pub fn router() -> Router {
 }
 
 pub(crate) fn origin_allowed(origin: &str) -> bool {
-    if WEB_ORIGINS.contains(&origin) || is_custom_origin(origin) {
+    if WEB_ORIGINS.contains(&origin) || contains(&CUSTOM_ORIGINS, origin) {
         return true;
     }
     // Bản dev của tray cho phép thêm trang web dev và web chạy bằng Vite trên máy lập trình.
