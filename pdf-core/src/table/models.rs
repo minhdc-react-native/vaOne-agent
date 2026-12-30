@@ -36,9 +36,78 @@ pub struct TableElement {
     #[serde(rename = "fixRow")]
     pub fix_row: Option<TableFixRow>,
 
+    /// Khoảng đệm chung của mọi ô tiêu đề, mọi ô dữ liệu. Mẫu cũ không có thì dùng mặc định.
+    #[serde(default, rename = "headerPadding")]
+    pub header_padding: Option<PaddingConfig>,
+
+    #[serde(default, rename = "rowPadding")]
+    pub row_padding: Option<PaddingConfig>,
+
     #[serde(default)]
     pub style: Option<ElementStyle>,
 }
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct PaddingConfig {
+    #[serde(default)]
+    pub top: Option<f32>,
+    #[serde(default)]
+    pub right: Option<f32>,
+    #[serde(default)]
+    pub bottom: Option<f32>,
+    #[serde(default)]
+    pub left: Option<f32>,
+}
+
+/// Khoảng đệm đã kiểm tra giữa viền ô và chữ, px. Cùng quy tắc và số mặc định với
+/// pdf/padding.ts của ai-print-template-designer.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+pub struct CellPadding {
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+    pub left: f32,
+}
+
+impl CellPadding {
+    /// Đúng bằng khoảng đệm cố định trước đây nên mẫu cũ không đổi bố cục.
+    pub const HEADER: Self = Self { top: 0.0, right: 2.0, bottom: 0.0, left: 2.0 };
+    pub const ROW: Self = Self { top: 2.0, right: 2.0, bottom: 1.0, left: 2.0 };
+
+    /// Cạnh thiếu hoặc âm thì lấy mặc định.
+    pub fn resolve(own: Option<PaddingConfig>, base: Self) -> Self {
+        let own = own.unwrap_or_default();
+        let pick = |v: Option<f32>, or: f32| v.filter(|v| v.is_finite() && *v >= 0.0).unwrap_or(or);
+        Self {
+            top: pick(own.top, base.top),
+            right: pick(own.right, base.right),
+            bottom: pick(own.bottom, base.bottom),
+            left: pick(own.left, base.left),
+        }
+    }
+
+    pub fn vertical(&self) -> f32 {
+        self.top + self.bottom
+    }
+
+    /// Ảnh, mã giữ khoảng trống 3px khi khoảng đệm là mặc định; cạnh nào đổi khác thì theo số của bảng.
+    pub fn for_media(&self) -> Self {
+        let pick = |v: f32, base: f32| if v == base { CellMedia::PAD } else { v };
+        Self {
+            top: pick(self.top, Self::ROW.top),
+            right: pick(self.right, Self::ROW.right),
+            bottom: pick(self.bottom, Self::ROW.bottom),
+            left: pick(self.left, Self::ROW.left),
+        }
+    }
+}
+
+impl Default for CellPadding {
+    fn default() -> Self {
+        Self::ROW
+    }
+}
+
 impl TableElement {
     pub fn translate_y(&mut self, dy: f32) {
         self.y += dy;
@@ -245,6 +314,8 @@ pub struct TableCellLayout {
 
     pub width: f32,
     pub height: f32,
+    #[serde(default)]
+    pub pad: CellPadding,
 
     // pub runs: Vec<TextRun>,
     pub content: String,
@@ -264,10 +335,15 @@ pub struct TableCellLayout {
 }
 
 impl TableCellLayout {
+    /// Bề rộng dành cho chữ của ô.
+    pub fn inner_width(&self) -> f32 {
+        (self.width - self.pad.left - self.pad.right).max(0.0)
+    }
+
     /// Chiều cao ô ảnh, mã cần có. Ô trống thì không giữ chỗ cho ảnh.
     pub fn media_height(&self) -> f32 {
         match &self.media {
-            Some(m) if !self.content.is_empty() => m.height + 2.0 * CellMedia::PAD,
+            Some(m) if !self.content.is_empty() => m.height + self.pad.for_media().vertical(),
             _ => 0.0,
         }
     }

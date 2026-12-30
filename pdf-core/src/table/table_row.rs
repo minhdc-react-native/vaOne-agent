@@ -9,7 +9,7 @@ use crate::{
     layout::TextLayout,
     models::{ElementStyle, TextElement, TextLayoutResult},
     table::{
-        models::{TableCellLayout, TableColumn, TableElement, TableRowLayout},
+        models::{CellPadding, TableCellLayout, TableColumn, TableElement, TableRowLayout},
         table_layout::TableLayoutEngine,
     },
 };
@@ -112,6 +112,7 @@ impl TableRow {
                 y,
                 TableLayoutEngine::span_width(widths, index, span),
                 &table.style,
+                CellPadding::resolve(table.row_padding, CellPadding::ROW),
                 scope,
                 ctx.clone(),
             );
@@ -134,6 +135,7 @@ impl TableRow {
         y: f32,
         width: f32,
         table_style: &Option<ElementStyle>,
+        pad: CellPadding,
         scope: &Scope<'a>,
         ctx: FormatterContext,
     ) -> TableCellLayout {
@@ -151,6 +153,7 @@ impl TableRow {
             y,
             width,
             height: 0.0,
+            pad,
             row_span: 1,
             col_span: 1,
             content: match &column.media {
@@ -294,8 +297,8 @@ impl TableRow {
         max: f32,
         ctx: &FormatterContext,
     ) -> Vec<TableRowLayout> {
-        // 3px đệm của khối chữ và 3px đệm của ô, như measure_row_height.
-        const PADDING: f32 = 6.0;
+        // 3px đệm của khối chữ và phần đệm của ô, như measure_row_height.
+        let padding = 3.0 + line.cells.first().map_or(CellPadding::ROW, |c| c.pad).vertical();
         let heights: Vec<Vec<f32>> = line
             .cells
             .iter()
@@ -315,7 +318,7 @@ impl TableRow {
         loop {
             let first = out.is_empty();
             let mut part = line.clone();
-            part.height = PADDING;
+            part.height = padding;
             for ((cell, from), lines) in part.cells.iter_mut().zip(&mut next).zip(&heights) {
                 // Ảnh, mã không tách được: in trọn ở phần đầu.
                 if cell.media.is_some() {
@@ -330,7 +333,7 @@ impl TableRow {
                     .iter()
                     .take_while(|h| {
                         used += **h;
-                        used <= max - PADDING
+                        used <= max - padding
                     })
                     .count()
                     .max(1)
@@ -342,7 +345,7 @@ impl TableRow {
                     None
                 };
                 let height: f32 = lines[*from..*from + count].iter().sum();
-                part.height = part.height.max(height + PADDING);
+                part.height = part.height.max(height + padding);
                 *from += count;
             }
             for cell in &mut part.cells {
@@ -367,7 +370,7 @@ impl TableRow {
             x: 0.0,
             y: 0.0,
             // Match TableRenderer's horizontal inset when wrapping text.
-            width: (cell.width - 4.0).max(0.0),
+            width: cell.inner_width(),
             height: 0.0,
             content: cell.content.clone(),
             field_name: None,
@@ -376,13 +379,7 @@ impl TableRow {
             visible_if: None,
         };
 
-        let mut layout = TextLayout::layout(
-            fonts,
-            page_height,
-            &text,
-            &serde_json::json!({}),
-            ctx.clone(),
-        );
+        let mut layout = TextLayout::layout_cell(fonts, page_height, &text, ctx.clone());
 
         // Cột tắt tự giãn chỉ giữ chỗ cho một dòng chữ.
         if !cell.auto_height && layout.lines.len() > 1 {
@@ -408,7 +405,7 @@ impl TableRow {
             let layout = Self::measure_cell(fonts, page_height, cell, &ctx);
 
             // padding trên + dưới
-            let cell_height = layout.height + 3.0;
+            let cell_height = layout.height + cell.pad.vertical();
 
             max_height = max_height.max(cell_height);
         }

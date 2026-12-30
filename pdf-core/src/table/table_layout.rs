@@ -1,7 +1,7 @@
 use crate::fonts::PdfFonts;
 use crate::models::{ElementStyle, TextRun};
 use crate::table::models::{
-    TableCellLayout, TableElement, TableHeaderCell, TableLayoutResult, TableRowLayout,
+    CellPadding, TableCellLayout, TableElement, TableHeaderCell, TableLayoutResult, TableRowLayout,
 };
 use crate::table::table_row::TableRow;
 use crate::template::{expr::Scope, models::FormatterContext};
@@ -297,6 +297,7 @@ impl TableLayoutEngine {
         };
         let row_count = header_rows.len();
         let col_count = table.columns.len();
+        let pad = CellPadding::resolve(table.header_padding, CellPadding::HEADER);
 
         //--------------------------------------------------
         // Xếp ô vào cột, bỏ qua các cột đã bị ô gộp chiếm
@@ -334,6 +335,7 @@ impl TableLayoutEngine {
                     y: 0.0,
                     width: Self::span_width(widths, col, col_span),
                     height: 0.0,
+                    pad,
                     content: if cell.content.contains('{') {
                         scope.expand_cell(&cell.content, None, |text, _| text.to_string())
                     } else {
@@ -363,7 +365,7 @@ impl TableLayoutEngine {
         for spanning in [false, true] {
             for (r, cells) in rows.iter().enumerate() {
                 for cell in cells.iter().filter(|c| (c.row_span > 1) == spanning) {
-                    let text = TableRow::measure_cell(fonts, page_height, cell, ctx).height;
+                    let text = TableRow::measure_cell(fonts, page_height, cell, ctx).height + pad.vertical();
                     let have = span_height(&tiers, r, cell.row_span);
                     // 3px là phần đệm: chữ vẫn vừa thì giữ nguyên chiều cao như trước.
                     if text - 3.0 > have + 0.01 {
@@ -409,6 +411,8 @@ impl TableLayoutEngine {
             return rows;
         };
         let ctx: FormatterContext = get_formatter_context(data);
+        // Dòng của bảng tự nhập luôn cao cố định nên chỉ nhận đệm trái, phải.
+        let pad = CellPadding { top: 0.0, bottom: 0.0, ..CellPadding::resolve(table.row_padding, CellPadding::ROW) };
         for (r, row_cfg) in fix.data.iter().enumerate() {
             let y = table.y + (start_row + r) as f32 * DEFAULT_HEADER_HEIGHT;
 
@@ -438,6 +442,7 @@ impl TableLayoutEngine {
                     width,
 
                     height: DEFAULT_HEADER_HEIGHT,
+                    pad,
 
                     content: TableRow::cell_content(col, scope, None, ctx.clone()),
 

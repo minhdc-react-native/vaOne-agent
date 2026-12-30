@@ -100,12 +100,12 @@ impl TableRenderer {
 
         let text = TextElement {
             name: None,
-            x: cell.x + 2.0,
-            y: cell.y + if cell.is_row { 2.0 } else { 0.0 },
-            width: cell.width - 4.0,
+            x: cell.x + cell.pad.left,
+            y: cell.y + cell.pad.top,
+            width: cell.inner_width(),
             // Dòng dữ liệu cao = khối chữ cao nhất + 3px đệm: bỏ phần đệm để chữ
             // một dòng nằm ngang nhau dù mỗi ô căn dọc một kiểu.
-            height: cell.height - if cell.is_row { 3.0 } else { 0.0 },
+            height: cell.height - cell.pad.vertical(),
             content: cell.content.clone(),
             field_name: None,
             style: Some(cell.style.clone()),
@@ -115,9 +115,7 @@ impl TableRenderer {
         // if (text.x == 224.83746 && text.y == 287.9776) {
         //     println!("text style={:#?}", cell.style);
         // }
-        let context = serde_json::json!({});
-        let mut layout: TextLayoutResult =
-            TextLayout::layout(&fonts, page_height, &text, &context, ctx);
+        let mut layout: TextLayoutResult = TextLayout::layout_cell(fonts, page_height, &text, ctx);
         if cell.is_row && !cell.auto_height {
             TextLayout::clip_to_height(fonts, &text, &mut layout);
         }
@@ -138,15 +136,15 @@ impl TableRenderer {
         if cell.content.is_empty() {
             return;
         }
-        const PAD: f32 = CellMedia::PAD;
-        let room = (cell.width - 2.0 * PAD).max(0.0);
+        let pad = cell.pad.for_media();
+        let room = (cell.width - pad.left - pad.right).max(0.0);
         let width = media.width.unwrap_or(room).min(room);
         let left = match cell.style.text_align.as_deref() {
             Some("center") => (room - width) / 2.0,
             Some("right") => room - width,
             _ => 0.0,
         };
-        let free = cell.height - 2.0 * PAD - media.height;
+        let free = cell.height - pad.vertical() - media.height;
         let top = match cell.style.vertical_align.as_deref() {
             Some("middle") => free / 2.0,
             Some("bottom") => free,
@@ -154,8 +152,8 @@ impl TableRenderer {
         };
         let element = LRCElement {
             name: None,
-            x: cell.x + PAD + left,
-            y: cell.y + PAD + top,
+            x: cell.x + pad.left + left,
+            y: cell.y + pad.top + top,
             field_name: None,
             content: Some(cell.content.clone()),
             width,

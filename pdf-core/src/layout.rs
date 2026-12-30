@@ -168,8 +168,24 @@ impl TextLayout {
         data: &Value,
         ctx: FormatterContext,
     ) -> TextLayoutResult {
+        Self::wrap(fonts, item, data, ctx, false)
+    }
+
+    /// `cell`: chữ trong ô của bảng, đo đúng nét đậm, nghiêng sẽ vẽ. Đo theo nét
+    /// thường thì chữ đậm rộng hơn khung và tràn qua viền ô.
+    fn wrap(
+        fonts: &PdfFonts,
+        item: &TextElement,
+        data: &Value,
+        ctx: FormatterContext,
+        cell: bool,
+    ) -> TextLayoutResult {
         let font_size = fonts.font_size(item);
-        let max_width = item.width - 4.0;
+        let style = item.style.as_ref().filter(|_| cell);
+        let bold = style.is_some_and(|s| s.font_weight.as_deref() == Some("bold"));
+        let italic = style.is_some_and(|s| s.font_style.as_deref() == Some("italic"));
+        // Ô chữ đậm được dùng trọn bề rộng để các từ vốn vừa khung không bị ngắt giữa chừng.
+        let max_width = if bold { item.width } else { item.width - 4.0 };
 
         let tokens = Tokenizer::tokenize(&item.content);
         // if item.name.as_deref() == Some("text_71j4") {
@@ -179,6 +195,8 @@ impl TextLayout {
         let mark_style = item.style.as_ref().and_then(|s| s.mark_style.as_deref());
         for run in &mut runs {
             crate::checkbox::apply_style(&mut run.text, mark_style);
+            run.style.bold |= bold;
+            run.style.italic |= italic;
         }
 
         let words = Self::split_runs(runs);
@@ -258,6 +276,10 @@ impl TextLayout {
             lines.push(make_line(current_runs, current_width));
         }
 
+        if cell {
+            Self::trim_breaks(fonts, &mut lines, font_size);
+        }
+
         let real_width = lines.iter().map(|l| l.width).fold(0.0_f32, f32::max);
 
         let line_height = font_size * LINE_HEIGHT;
@@ -280,6 +302,26 @@ impl TextLayout {
             lines,
             base_y: 0.0,
             visible: None,
+        }
+    }
+
+    /// Bỏ khoảng trắng ở chỗ ngắt dòng, nếu không dòng căn giữa, căn phải bị lệch.
+    /// Dòng toàn khoảng trắng thì giữ.
+    fn trim_breaks(fonts: &PdfFonts, lines: &mut [TextLine], font_size: f32) {
+        let count = lines.len();
+        for (index, line) in lines.iter_mut().enumerate() {
+            let inked = |run: &TextRun| !run.text.trim().is_empty();
+            let Some(first) = line.runs.iter().position(inked) else {
+                continue;
+            };
+            let last = line.runs.iter().rposition(inked).unwrap_or(first);
+            if index + 1 < count {
+                line.runs.truncate(last + 1);
+            }
+            if index > 0 {
+                line.runs.drain(..first);
+            }
+            line.width = line.runs.iter().map(|run| Self::measure_run_width(fonts, run, font_size)).sum();
         }
     }
 
@@ -456,6 +498,18 @@ impl TextLayout {
         }
 
         helper(map, &parts, value);
+    }
+
+    /// Dàn chữ trong một ô của bảng.
+    pub fn layout_cell(
+        fonts: &PdfFonts,
+        page_height: f32,
+        item: &TextElement,
+        ctx: FormatterContext,
+    ) -> TextLayoutResult {
+        let mut result = Self::wrap(fonts, item, &Value::Object(Map::new()), ctx, true);
+        result.base_y = Self::calc_y(fonts, page_height, item, &result);
+        result
     }
 
     pub fn layout(
