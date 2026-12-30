@@ -1,5 +1,9 @@
 use super::{handlers, print};
-use crate::services::{web_sync, ws, ws::server::request_origin};
+use crate::services::{
+    web_sync::{self, TRAY_ORIGINS},
+    ws,
+    ws::server::request_origin,
+};
 use axum::{
     extract::{DefaultBodyLimit, Request},
     http::StatusCode,
@@ -9,9 +13,6 @@ use axum::{
     Router,
 };
 use tower_http::cors::CorsLayer;
-
-/// Giao diện của chính plugin: macOS/Linux và Windows.
-const TRAY_ORIGINS: &[&str] = &["tauri://localhost", "http://tauri.localhost"];
 
 pub fn router() -> Router {
     Router::new()

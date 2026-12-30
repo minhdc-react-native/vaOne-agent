@@ -995,18 +995,15 @@ export default function TaxAccountManager({ isRunning }: ITaxAccountManager) {
                                         updateField("url_api", e.target.value)
                                     }
                                 />
-                                {/* Chỉ trang http:// mới bị Chrome chặn kết nối tới plugin. */}
-                                {/^\s*http:\/\//i.test(form.url_api ?? "") && (
-                                    <Tooltip title="Tạo file mở web trên Desktop">
-                                        <Button
-                                            variant="secondary"
-                                            icon={<FileDown size={15} />}
-                                            iconOnly
-                                            aria-label="Tạo file mở web trên Desktop"
-                                            onClick={() => createChromeLauncher(form.url_api ?? "", form.type_app)}
-                                        />
-                                    </Tooltip>
-                                )}
+                                <Tooltip title="Tạo file mở web trên Desktop">
+                                    <Button
+                                        variant="secondary"
+                                        icon={<FileDown size={15} />}
+                                        iconOnly
+                                        aria-label="Tạo file mở web trên Desktop"
+                                        onClick={() => createChromeLauncher(form.url_api ?? "", form.type_app)}
+                                    />
+                                </Tooltip>
                             </div>
                         </div>
 

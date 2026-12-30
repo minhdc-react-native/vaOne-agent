@@ -24,9 +24,11 @@ const storageKey = (urlApi: string, typeApp: TypeApp) =>
 /** Cổng thường dùng của trang web cài riêng, cùng máy chủ với API. */
 const webPort = (typeApp: TypeApp) => (typeApp === "vaOne" ? 8090 : 8089);
 
+/** Gợi ý theo máy chủ của API; chưa có đường dẫn API thì người dùng tự gõ. */
 function defaultWebUrl(urlApi: string, typeApp: TypeApp) {
     try {
-        return `http://${new URL(urlApi).hostname}:${webPort(typeApp)}`;
+        const { hostname } = new URL(/^https?:\/\//i.test(urlApi) ? urlApi : `http://${urlApi}`);
+        return `http://${hostname}:${webPort(typeApp)}`;
     } catch {
         return "http://";
     }
@@ -35,10 +37,52 @@ function defaultWebUrl(urlApi: string, typeApp: TypeApp) {
 interface FormValue {
     webUrl: string;
     browserId: string;
+    appName: TypeApp;
+}
+
+const APPS: { id: TypeApp; name: string }[] = [
+    { id: "vaOne", name: "vaOne" },
+    { id: "vaShop", name: "vaShop" },
+];
+
+interface ChoiceProps<T extends string> {
+    label: string;
+    options: { id: T; name: string }[];
+    initial: T;
+    onChange: (id: T) => void;
+}
+
+function Choice<T extends string>({ label, options, initial, onChange }: ChoiceProps<T>) {
+    const [current, setCurrent] = useState(initial);
+    return (
+        <div className="group relative">
+            <BorderLabel>{label}</BorderLabel>
+            <div className="flex min-h-8 flex-wrap gap-1 rounded-sm border border-border p-1">
+                {options.map(({ id, name }) => (
+                    <button
+                        key={id}
+                        type="button"
+                        aria-pressed={current === id}
+                        onClick={() => {
+                            setCurrent(id);
+                            onChange(id);
+                        }}
+                        className={`flex h-5.5 flex-1 cursor-pointer items-center justify-center gap-1.5
+                            rounded px-2 font-medium transition-colors ${current === id
+                                ? "bg-primary-soft text-primary"
+                                : "text-muted-foreground hover:text-foreground"}`}
+                    >
+                        {current === id && <Check size={13} />}
+                        {name}
+                    </button>
+                ))}
+            </div>
+        </div>
+    );
 }
 
 /** Ghi thẳng vào `value` vì hộp thoại chỉ trả về đồng ý hay hủy. */
-function LauncherForm({ value, browsers }: { value: FormValue; browsers: Browser[] }) {
+function LauncherForm({ value, browsers, chooseApp }: { value: FormValue; browsers: Browser[]; chooseApp: boolean }) {
     const [browserId, setBrowserId] = useState(value.browserId);
     const selected = browsers.find((b) => b.id === browserId);
     return (
@@ -51,29 +95,23 @@ function LauncherForm({ value, browsers }: { value: FormValue; browsers: Browser
                 defaultValue={value.webUrl}
                 onChange={(e) => { value.webUrl = e.target.value; }}
             />
-            <div className="group relative">
-                <BorderLabel>Mở bằng trình duyệt</BorderLabel>
-                <div className="flex min-h-8 flex-wrap gap-1 rounded-sm border border-border p-1">
-                    {browsers.map(({ id, name }) => (
-                        <button
-                            key={id}
-                            type="button"
-                            aria-pressed={browserId === id}
-                            onClick={() => {
-                                value.browserId = id;
-                                setBrowserId(id);
-                            }}
-                            className={`flex h-5.5 flex-1 cursor-pointer items-center justify-center gap-1.5
-                                rounded px-2 font-medium transition-colors ${browserId === id
-                                    ? "bg-primary-soft text-primary"
-                                    : "text-muted-foreground hover:text-foreground"}`}
-                        >
-                            {browserId === id && <Check size={13} />}
-                            {name}
-                        </button>
-                    ))}
-                </div>
-            </div>
+            {chooseApp && (
+                <Choice
+                    label="Ứng dụng"
+                    options={APPS}
+                    initial={value.appName}
+                    onChange={(id) => { value.appName = id; }}
+                />
+            )}
+            <Choice
+                label="Mở bằng trình duyệt"
+                options={browsers}
+                initial={value.browserId}
+                onChange={(id) => {
+                    value.browserId = id;
+                    setBrowserId(id);
+                }}
+            />
             {selected && !selected.connects && (
                 <p className="text-yellow-700">
                     Trang mở bằng {selected.name} có thể không kết nối được với plugin.
@@ -84,9 +122,14 @@ function LauncherForm({ value, browsers }: { value: FormValue; browsers: Browser
     );
 }
 
-/** Hỏi địa chỉ trang web và trình duyệt rồi tạo trên Desktop file mở web cho hệ điều hành đang chạy. */
-export async function createChromeLauncher(urlApi: string, typeApp: TypeApp) {
-    const key = storageKey(urlApi.trim(), typeApp);
+/**
+ * Hỏi địa chỉ trang web và trình duyệt rồi tạo trên Desktop file mở web cho hệ điều hành đang chạy.
+ * Tạo xong thì link được phép kết nối. Không truyền `typeApp` thì hỏi thêm ứng dụng.
+ */
+export async function createChromeLauncher(urlApi = "", typeApp?: TypeApp) {
+    const appName = typeApp ?? "vaOne";
+    // Chưa có đường dẫn API thì không biết là máy chủ nào nên không nhớ địa chỉ.
+    const key = urlApi.trim() && storageKey(urlApi.trim(), appName);
 
     try {
         const browsers = await invoke<Browser[]>("get_launcher_browsers");
@@ -99,22 +142,20 @@ export async function createChromeLauncher(urlApi: string, typeApp: TypeApp) {
         }
 
         const value: FormValue = {
-            webUrl: localStorage.getItem(key) ?? defaultWebUrl(urlApi.trim(), typeApp),
+            webUrl: (key && localStorage.getItem(key)) || defaultWebUrl(urlApi.trim(), appName),
             browserId: browsers[0].id,
+            appName,
         };
         const confirmed = await dialog.question(
             "Nhập địa chỉ bạn mở trên trình duyệt (thường khác cổng với đường dẫn API).",
             "Tạo file mở web trên Desktop",
             { confirmText: "Tạo file" },
-            <LauncherForm value={value} browsers={browsers} />,
+            <LauncherForm value={value} browsers={browsers} chooseApp={!typeApp} />,
         );
         if (!confirmed) return;
 
-        const file = await invoke<string>("create_chrome_launcher", {
-            ...value,
-            appName: typeApp,
-        });
-        localStorage.setItem(key, value.webUrl.trim());
+        const file = await invoke<string>("create_chrome_launcher", { ...value });
+        if (key) localStorage.setItem(key, value.webUrl.trim());
         showNotification({ type: "success", message: `Đã tạo trên Desktop: ${file}` });
     } catch (error) {
         showNotification({ type: "error", message: error instanceof Error ? error.message : String(error) });

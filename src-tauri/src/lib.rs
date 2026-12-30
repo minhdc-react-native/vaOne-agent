@@ -307,6 +307,8 @@ pub fn run() {
             commands::web_apps::get_unsynced_invoices,
             commands::web_apps::get_unsynced_keys,
             commands::web_apps::sync_invoices_via_web,
+            commands::web_apps::get_web_origins,
+            commands::web_apps::remove_web_origin,
             commands::web_apps::get_launcher_browsers,
             commands::web_apps::create_chrome_launcher
         ])

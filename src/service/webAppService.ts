@@ -76,6 +76,12 @@ export const webAppService = {
 
     list: () => invoke<IWebApp[]>("get_web_apps"),
 
+    /** Các trang web cài riêng được phép kết nối vì đã tạo file mở trên Desktop. */
+    allowedOrigins: () => invoke<string[]>("get_web_origins"),
+
+    /** Hết quyền ngay, tab đang mở cũng bị ngắt. */
+    removeOrigin: (origin: string) => invoke<void>("remove_web_origin", { origin }),
+
     unsynced: (taxCode: string, filter: IUnsyncedFilter, page: number, pageSize: number) =>
         invoke<{ items: IUnsyncedInvoice[]; total: number }>("get_unsynced_invoices", { taxCode, filter, page, pageSize }),
 

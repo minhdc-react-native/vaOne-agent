@@ -12,7 +12,7 @@ pub mod hub;
 #[cfg(test)]
 mod tests;
 
-use std::sync::{Arc, LazyLock, Mutex, RwLock};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use axum::{
     extract::ws::{Message, WebSocket, WebSocketUpgrade},
@@ -25,7 +25,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use vaone_tax_sync::{
     database::Database,
     db::invoice_database::{InvoiceDatabase, InvoiceDatabaseManager},
@@ -45,27 +45,35 @@ use hub::{is_target_store, web_can_sync, WebSyncHub};
 /// này nghe trên máy người dùng, trang nào mở trong trình duyệt cũng gọi được.
 const WEB_ORIGINS: &[&str] = &["https://web.vashop.vn", "https://web.vaone.vn"];
 
-/// Trang web dev, chỉ bản debug của tray cho phép: http không mã hóa nên có thể
-/// bị chèn mã trên đường truyền, không được mở cho máy khách hàng.
-const DEV_WEB_ORIGINS: &[&str] = &["http://118.71.49.147:8089"];
-
 /// Trang web cài riêng mà người dùng đã tạo file mở trên Desktop từ plugin:
 /// tạo file là cho phép kết nối, ở mọi bản, không cần có tài khoản.
-static CUSTOM_ORIGINS: RwLock<Vec<String>> = RwLock::new(Vec::new());
+static CUSTOM_ORIGINS: LazyLock<watch::Sender<Vec<String>>> = LazyLock::new(Default::default);
 
-/// Đọc lại các trang web cài riêng: khi khởi động và khi vừa tạo file mở web.
+/// Giao diện của chính plugin: macOS/Linux và Windows.
+pub(crate) const TRAY_ORIGINS: &[&str] = &["tauri://localhost", "http://tauri.localhost"];
+
+/// Đọc lại các trang web cài riêng: khi khởi động, vừa tạo file mở web hoặc vừa xóa.
 pub fn reload_custom_origins(db: &Database) {
     // Không đọc được thì không cho trang nào, an toàn hơn giữ danh sách cũ.
     let origins = db.web_origins().unwrap_or_else(|e| {
         eprintln!("[web-sync] Không đọc được danh sách trang web cài riêng: {e}");
         Vec::new()
     });
-    *CUSTOM_ORIGINS.write().unwrap_or_else(|e| e.into_inner()) = origins;
+    CUSTOM_ORIGINS.send_replace(origins);
 }
 
 fn is_custom_origin(origin: &str) -> bool {
-    let origins = CUSTOM_ORIGINS.read().unwrap_or_else(|e| e.into_inner());
-    origins.iter().any(|o| o == origin)
+    CUSTOM_ORIGINS.borrow().iter().any(|o| o == origin)
+}
+
+/// Chờ tới khi trang này không còn được phép, để ngắt kết nối đang mở của nó.
+pub(crate) async fn origin_revoked(origin: &str) {
+    let mut changes = CUSTOM_ORIGINS.subscribe();
+    while origin_allowed(origin) || TRAY_ORIGINS.contains(&origin) {
+        if changes.changed().await.is_err() {
+            return;
+        }
+    }
 }
 
 /// Số hóa đơn tối đa web lấy trong một lần.
@@ -170,13 +178,12 @@ pub(crate) fn origin_allowed(origin: &str) -> bool {
     if WEB_ORIGINS.contains(&origin) || is_custom_origin(origin) {
         return true;
     }
-    // Bản dev của tray cho phép thêm trang web dev và web chạy bằng Vite trên máy lập trình.
+    // Bản dev của tray cho phép thêm web chạy bằng Vite trên máy lập trình.
     cfg!(debug_assertions)
-        && (DEV_WEB_ORIGINS.contains(&origin)
-            || url::Url::parse(origin)
-                .ok()
-                .and_then(|url| url.host_str().map(|h| h == "localhost" || h == "127.0.0.1"))
-                .unwrap_or(false))
+        && url::Url::parse(origin)
+            .ok()
+            .and_then(|url| url.host_str().map(|h| h == "localhost" || h == "127.0.0.1"))
+            .unwrap_or(false)
 }
 
 async fn upgrade(headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
@@ -276,9 +283,12 @@ async fn serve(socket: WebSocket, origin: String) {
     let (mut sender, mut receiver) = socket.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
     let mut session: Option<Session> = None;
+    let revoked = origin_revoked(&origin);
+    tokio::pin!(revoked);
 
     loop {
         tokio::select! {
+            _ = &mut revoked => break,
             message = rx.recv() => {
                 let Some(message) = message else { break };
                 if sender.send(Message::Text(message.into())).await.is_err() {

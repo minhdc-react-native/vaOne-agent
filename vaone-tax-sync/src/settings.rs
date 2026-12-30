@@ -166,7 +166,26 @@ impl Database {
             return Ok(());
         }
         origins.push(origin.to_string());
-        let raw = serde_json::to_string(&origins)
+        self.save_web_origins(&origins)
+    }
+
+    /// Không cho trang web này kết nối nữa.
+    pub fn remove_web_origin(&self, origin: &str) -> Result<()> {
+        let mut origins = self.web_origins()?;
+        origins.retain(|o| o != origin);
+        self.save_web_origins(&origins)?;
+        // Danh sách mới đã gồm cả dữ liệu cũ; còn giữ thì trang vừa xóa hiện lại.
+        self.connect()?
+            .execute(
+                "DELETE FROM app_settings WHERE key = ?1",
+                params![OLD_WEB_ORIGINS_KEY],
+            )
+            .map_err(db_error)?;
+        Ok(())
+    }
+
+    fn save_web_origins(&self, origins: &[String]) -> Result<()> {
+        let raw = serde_json::to_string(origins)
             .map_err(|e| TaxSyncError::InvalidConfig(e.to_string()))?;
         self.save_setting(WEB_ORIGIN_LIST_KEY, &raw)
     }
@@ -291,6 +310,12 @@ mod tests {
             db.save_web_origin(origin).unwrap();
         }
         assert_eq!(db.web_origins().unwrap(), ["http://web:1", "http://web:2"]);
+
+        // Xóa cả trang chỉ có trong dữ liệu cũ, tạo lại thì được phép lại.
+        db.remove_web_origin("http://web:1").unwrap();
+        assert_eq!(db.web_origins().unwrap(), ["http://web:2"]);
+        db.save_web_origin("http://web:1").unwrap();
+        assert_eq!(db.web_origins().unwrap(), ["http://web:2", "http://web:1"]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

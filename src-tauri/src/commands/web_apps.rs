@@ -115,6 +115,25 @@ pub async fn sync_invoices_via_web(
         .await
 }
 
+/// Các trang web cài riêng được phép kết nối vì đã tạo file mở trên Desktop.
+#[tauri::command]
+pub async fn get_web_origins(db: State<'_, Database>) -> Result<Vec<String>, String> {
+    let db = db.inner().clone();
+    run_blocking(move || db.web_origins().map_err(|e| e.to_string())).await
+}
+
+/// Không cho trang web này kết nối nữa và ngắt các tab đang mở.
+#[tauri::command]
+pub async fn remove_web_origin(origin: String, db: State<'_, Database>) -> Result<(), String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        db.remove_web_origin(&origin).map_err(|e| e.to_string())?;
+        web_sync::reload_custom_origins(&db);
+        Ok(())
+    })
+    .await
+}
+
 #[derive(Serialize)]
 pub struct BrowserView {
     id: &'static str,

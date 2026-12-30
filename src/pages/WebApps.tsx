@@ -2,11 +2,12 @@ import { useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import clsx from "clsx";
-import { MonitorSmartphone, RefreshCw, TriangleAlert } from "lucide-react";
+import { Link, MonitorSmartphone, RefreshCw, TriangleAlert } from "lucide-react";
 import AppWindow, { IWindowConfig } from "../components/AppWindow";
 import Button from "../components/Button";
 import { ComboPopup } from "../components/Select/ComboPopup";
 import StatusBadge, { type StatusType } from "../components/StatusBadge";
+import { AllowedOrigins } from "../features/AllowedOrigins";
 import { UnsyncedInvoices } from "../features/UnsyncedInvoices";
 import { useWebAppsChanged } from "../hook/useWebAppsChanged";
 import { formatAgo, formatNumber } from "../lib/utils";
@@ -63,6 +64,14 @@ export default function WebApps() {
         refetchInterval: 30_000,
     });
 
+    const allowed = useQuery({
+        queryKey: ["web-origins"],
+        queryFn: webAppService.allowedOrigins,
+        staleTime: 0,
+    });
+    const [showAllowed, setShowAllowed] = useState(false);
+    const connected = useMemo(() => new Set((data ?? []).map((app) => app.origin)), [data]);
+
     useWebAppsChanged(refetch);
 
     const apps = useMemo(() => (data ?? []).map((app) => ({ ...app, key: appKey(app) })), [data]);
@@ -76,17 +85,38 @@ export default function WebApps() {
             title="Web app đã kết nối"
             config={config}
             content={
-                <Button
-                    variant="ghost"
-                    className="h-6 px-2"
-                    icon={<RefreshCw size={13} className={clsx(isFetching && "animate-spin")} />}
-                    onClick={() => refetch()}
-                >
-                    Làm mới
-                </Button>
+                <>
+                    <Button
+                        variant={showAllowed ? "secondary" : "ghost"}
+                        className="h-6 px-2"
+                        icon={<Link size={13} />}
+                        aria-expanded={showAllowed}
+                        onClick={() => setShowAllowed(!showAllowed)}
+                    >
+                        Link được phép{allowed.data && ` (${allowed.data.length})`}
+                    </Button>
+                    <Button
+                        variant="ghost"
+                        className="h-6 px-2"
+                        icon={<RefreshCw size={13} className={clsx(isFetching && "animate-spin")} />}
+                        onClick={() => {
+                            refetch();
+                            allowed.refetch();
+                        }}
+                    >
+                        Làm mới
+                    </Button>
+                </>
             }
         >
             <div className="flex h-full w-full min-w-0 flex-col gap-2 bg-background p-2 text-sm">
+                {showAllowed && (allowed.error ? (
+                    <p className="shrink-0 rounded-lg border border-border bg-white p-3 text-warning">
+                        Không đọc được link được phép: {webAppErrorText(allowed.error)}
+                    </p>
+                ) : (
+                    <AllowedOrigins origins={allowed.data ?? []} connected={connected} onChanged={allowed.refetch} />
+                ))}
                 {error ? (
                     <div className="flex items-center gap-2 rounded-lg border border-border bg-white p-3 text-warning">
                         <TriangleAlert size={15} className="shrink-0" />

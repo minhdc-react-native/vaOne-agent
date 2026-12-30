@@ -82,23 +82,21 @@ fn only_known_web_origins_may_connect() {
 }
 
 #[test]
-fn dev_web_origin_only_in_debug_build() {
+fn localhost_only_in_debug_build() {
     assert_eq!(
-        origin_allowed("http://118.71.49.147:8089"),
+        origin_allowed("http://localhost:5173"),
         cfg!(debug_assertions)
     );
     for origin in [
-        "http://118.71.49.147",
-        "http://118.71.49.147:8090",
-        "https://118.71.49.147:8089",
-        "http://118.71.49.147:8089.evil.com",
+        "http://118.71.49.147:8089",
+        "http://localhost.evil.com",
     ] {
         assert!(!origin_allowed(origin), "{origin}");
     }
 }
 
-#[test]
-fn page_with_launcher_is_allowed_without_account() {
+#[tokio::test]
+async fn page_with_launcher_is_allowed_without_account() {
     let f = fixture(false);
     assert!(!origin_allowed("http://10.9.8.7:8089"));
     f.session.db.save_web_origin("http://10.9.8.7:8089").unwrap();
@@ -113,6 +111,17 @@ fn page_with_launcher_is_allowed_without_account() {
     ] {
         assert!(!origin_allowed(origin), "{origin}");
     }
+
+    // Xóa khỏi danh sách: hết quyền và kết nối đang mở được báo để ngắt.
+    let origin = "http://10.9.8.7:8089";
+    let revoked = origin_revoked(origin);
+    tokio::pin!(revoked);
+    assert!(futures_util::poll!(&mut revoked).is_pending());
+    f.session.db.remove_web_origin(origin).unwrap();
+    reload_custom_origins(&f.session.db);
+    assert!(!origin_allowed(origin));
+    assert!(futures_util::poll!(&mut revoked).is_ready());
+    assert!(futures_util::poll!(std::pin::pin!(origin_revoked(TRAY_ORIGINS[0]))).is_pending());
 }
 
 #[test]
