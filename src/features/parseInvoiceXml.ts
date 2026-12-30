@@ -356,7 +356,7 @@ function parseTaxItems(
 }
 
 
-function toNumber(
+export function toNumber(
     value: unknown
 ): number | undefined {
     if (
@@ -374,7 +374,7 @@ function toNumber(
         : result;
 }
 
-function toStringValue(
+export function toStringValue(
     value: unknown
 ): string | undefined {
     if (

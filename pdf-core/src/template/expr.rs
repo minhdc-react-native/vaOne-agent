@@ -3,6 +3,7 @@
 //! Bản TypeScript tương ứng là `pdf/expr.ts` của designer. Hai bên phải cho cùng kết quả:
 //! `tests/fixtures/expr.cases.json` giống hệt `pdf/expr.cases.json`.
 
+use crate::template::tag::break_lines;
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -318,7 +319,7 @@ fn parse(expr: &str) -> Option<Node> {
 
 // ---------------------------------------------------------------- cú pháp cũ hay mới
 
-const FORMATS: [&str; 4] = ["moneyToWords", "formatDate", "dateMonthYear", "formatNumber"];
+const FORMATS: [&str; 5] = ["moneyToWords", "formatDate", "dateMonthYear", "formatNumber", "checkbox"];
 
 /// Phép tính mà bộ tính cũ làm được: chỉ số, trường ở cấp ngoài cùng và round/floor/ceil.
 fn legacy_math(n: &Node) -> bool {
@@ -824,19 +825,19 @@ impl<'a> Scope<'a> {
             }
             let is_number = value.number().is_some() && !matches!(value, Val::Bool(_));
             Some(value.text().map(|t| format(&t, is_number)).unwrap_or_default())
-        })
+        }, value_text)
     }
 
-    /// Nội dung không có thẻ định dạng (mã vạch): thay mọi `{…}` bằng giá trị.
-    pub fn expand_plain(&self, content: &str) -> String {
-        self.expand_cell(content, None, |t, _| t.to_string())
-            .replace(LITERAL_LT, "<")
-            .replace(LITERAL_BRACE, "{")
+    /// Nội dung không có thẻ định dạng (ảnh, mã vạch): thay mọi `{…}` bằng đúng giá trị,
+    /// giữ cả xuống dòng.
+    pub fn expand_plain(&self, content: &str, row: Row<'a>) -> String {
+        let value = |expr: &str| self.node(expr).and_then(|n| self.eval(&n, row).text());
+        unescape_literal(&replace(content, |expr| Some(value(expr).unwrap_or_default()), |v| v.to_string()))
     }
 
     /// Chỉ thay các biểu thức kiểu mới, phần còn lại để bộ đọc cũ xử lý.
     pub fn expand_text(&self, content: &str) -> String {
-        replace(content, |expr| self.advanced(expr))
+        replace(content, |expr| self.advanced(expr), value_text)
     }
 }
 
@@ -849,8 +850,17 @@ pub fn literal(text: &str) -> String {
     text.replace('<', "\u{E000}").replace('{', "\u{E001}")
 }
 
+/// Giá trị đặt vào nội dung có thẻ: in nguyên văn, xuống dòng thành dòng mới.
+fn value_text(value: &str) -> String {
+    literal(&break_lines(value))
+}
+
+pub fn unescape_literal(text: &str) -> String {
+    text.replace(LITERAL_LT, "<").replace(LITERAL_BRACE, "{")
+}
+
 /// Duyệt `{…}` giống `Tokenizer`: bỏ qua phần nằm trong thẻ `<…>`.
-fn replace(content: &str, mut with: impl FnMut(&str) -> Option<String>) -> String {
+fn replace(content: &str, mut with: impl FnMut(&str) -> Option<String>, write: impl Fn(&str) -> String) -> String {
     let mut out = String::with_capacity(content.len());
     let mut rest = content;
     while let Some(start) = rest.find(['<', '{']) {
@@ -859,7 +869,7 @@ fn replace(content: &str, mut with: impl FnMut(&str) -> Option<String>) -> Strin
         out.push_str(&rest[..start]);
         let inner = rest[start + 1..end].trim_end_matches('}').trim();
         match if brace { with(inner) } else { None } {
-            Some(v) => out.push_str(&literal(&v)),
+            Some(v) => out.push_str(&write(&v)),
             None => out.push_str(&rest[start..end]),
         }
         rest = &rest[end..];

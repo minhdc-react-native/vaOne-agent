@@ -345,6 +345,7 @@ impl TableLayoutEngine {
                     is_row: false,
                     auto_height: true,
                     lines: None,
+                    media: None,
                 });
                 col += col_span;
             }
@@ -448,6 +449,7 @@ impl TableLayoutEngine {
                     is_row: false,
                     auto_height: true,
                     lines: None,
+                    media: None,
                 });
 
                 x += width;

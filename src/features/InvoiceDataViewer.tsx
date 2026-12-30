@@ -29,6 +29,7 @@ import { formatNumber } from "../lib/utils";
 import { mapInvoiceStatus, mapInvoiceStyle, mapInvoiceType, mapStatus, mapStatusLabel } from "./invoiceLabels";
 
 import { getInvoiceItemDecimals, parseInvoiceXml } from "./parseInvoiceXml";
+import { parseInvoiceJson } from "./parseInvoiceJson";
 import { imageUrlToBase64 } from "../api/services/image.service";
 import { generatePdf } from "../api/pdf";
 import { convertFileSrc } from "@tauri-apps/api/core";
@@ -160,10 +161,13 @@ export function InvoiceDataViewer({
         return formatXml(invoice.xml_data);
     }, [invoice.xml_data]);
 
-    const invoicePdf = useMemo(
-        () => invoice?.xml_data ? parseInvoiceXml(invoice.xml_data) : null,
-        [invoice.xml_data]
-    );
+    // Ưu tiên XML; không có (hoặc không đọc được) thì dùng dữ liệu JSON của hóa đơn.
+    const { invoicePdf, fromJson } = useMemo(() => {
+        const fromXml = invoice.xml_data ? parseInvoiceXml(invoice.xml_data) : null;
+        return fromXml
+            ? { invoicePdf: fromXml, fromJson: false }
+            : { invoicePdf: parseInvoiceJson(invoice.invoice), fromJson: true };
+    }, [invoice.xml_data, invoice.invoice]);
     const content = activeTab === "json"
         ? jsonContent
         : xmlContent;
@@ -218,13 +222,15 @@ export function InvoiceDataViewer({
             ) {
                 setProgress(prev => ({ ...prev, message: "Đang xử lý hình ảnh" }));
 
+                // Hóa đơn không có giá trị này (vd. mã QR) thì để trống, khỏi tải ảnh lỗi.
+                const missing = element.content.includes("{value}") && !getFieldValue(invoicePdf, element.fieldName);
                 const url = resolveImageUrl(
                     element.content,
                     invoicePdf,
                     element.fieldName
                 );
                 element.fieldName = "";
-                element.content = await imageUrlToBase64(url);
+                element.content = missing ? "" : await imageUrlToBase64(url);
             }
         }
         const configDecimal = getInvoiceItemDecimals(invoicePdf.general.currency ?? "VND", invoicePdf.items);
@@ -321,14 +327,8 @@ export function InvoiceDataViewer({
                 <div className="min-h-0 flex-1 overflow-auto bg-background">
                     {/* Chỉ ẩn khi đổi tab để không phải tải lại file PDF */}
                     <div className={clsx("h-full", activeTab !== "view" && "hidden")}>
-                        {!invoice.xml_data ? (
-                            <Notice
-                                icon={FileText}
-                                title="Chưa có bản xem hóa đơn"
-                                text="Hóa đơn này chưa có dữ liệu XML. Bạn vẫn xem được dữ liệu gốc ở mục JSON."
-                            />
-                        ) : !invoicePdf ? (
-                            <Notice icon={TriangleAlert} title="Không đọc được dữ liệu XML" text="Bạn vẫn xem được nội dung gốc ở mục XML." />
+                        {!invoicePdf ? (
+                            <Notice icon={TriangleAlert} title="Không đọc được dữ liệu hóa đơn" text="Bạn vẫn xem được nội dung gốc ở mục XML và JSON." />
                         ) : failed ? (
                             <Notice
                                 icon={TriangleAlert}
@@ -337,7 +337,17 @@ export function InvoiceDataViewer({
                                 action={<Button variant="ghost" onClick={generate}>Thử lại</Button>}
                             />
                         ) : (
-                            <InvoicePreview urlPdf={url.url} progress={progress} />
+                            <div className="flex h-full flex-col">
+                                {fromJson && (
+                                    <p className="shrink-0 border-b border-border bg-warning-soft px-3 py-1.5 text-xs text-warning">
+                                        {invoice.xml_data ? "Không đọc được XML" : "Hóa đơn chưa có XML"}, bản xem được tạo từ dữ liệu JSON
+                                        {invoicePdf.items.length === 0 && " và chưa có chi tiết hàng hóa"}.
+                                    </p>
+                                )}
+                                <div className="min-h-0 flex-1">
+                                    <InvoicePreview urlPdf={url.url} progress={progress} />
+                                </div>
+                            </div>
                         )}
                     </div>
 

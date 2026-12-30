@@ -52,7 +52,9 @@
      }
     ]
    }
-  ]
+  ],
+  "dau": "K",
+  "dau2": " c "
  },
  "cases": [
   {
@@ -810,6 +812,67 @@
    "content": "<b>{IF(co,\"<i>\",\"\")}</b>{ten}",
    "value": null,
    "out": "<b>i></b>{ten}"
+  },
+  {
+   "mode": "cell",
+   "content": "{checkbox(co)}",
+   "out": "☑"
+  },
+  {
+   "mode": "cell",
+   "content": "{checkbox(zero)}",
+   "out": "☐"
+  },
+  {
+   "mode": "cell",
+   "content": "{checkbox(dau)}",
+   "out": "☐"
+  },
+  {
+   "mode": "cell",
+   "content": "{checkbox(dau2)} đã duyệt",
+   "out": "☑ đã duyệt"
+  },
+  {
+   "mode": "cell",
+   "content": "{checkbox(khong)}",
+   "out": "☐"
+  },
+  {
+   "mode": "cell",
+   "content": "{checkbox(rong)}",
+   "out": "☐"
+  },
+  {
+   "mode": "cell",
+   "content": "{checkbox(chu)}",
+   "out": "abc"
+  },
+  {
+   "mode": "cell",
+   "content": "{checkbox(tong>0)}",
+   "out": "☑"
+  },
+  {
+   "mode": "cell",
+   "content": "{checkbox(tong<0)}",
+   "out": "☐"
+  },
+  {
+   "mode": "cell",
+   "content": "{CHECKBOX(kh.ten=\"Lan\")}",
+   "out": "☑"
+  },
+  {
+   "mode": "cell",
+   "content": "{checkbox(1)}{checkbox(0)}",
+   "out": "☑☐"
+  },
+  {
+   "mode": "cell",
+   "content": "{checkbox(nhom=\"A\")}",
+   "row": 1,
+   "out": "☐"
   }
  ]
 }

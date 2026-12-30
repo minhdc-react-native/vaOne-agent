@@ -1,0 +1,176 @@
+{
+ "record": {
+  "phieu": "PN1",
+  "ten": "gốc",
+  "ct": [
+   {
+    "ten": "A",
+    "sl": 2
+   },
+   {
+    "ten": "B",
+    "sl": "3.0"
+   },
+   {
+    "ten": "C",
+    "sl": 0
+   },
+   {
+    "ten": "D"
+   },
+   {
+    "ten": "E",
+    "sl": -1
+   },
+   {
+    "ten": "F",
+    "sl": "x"
+   },
+   {
+    "ten": "G",
+    "sl": 1.9
+   }
+  ],
+  "rong": [],
+  "so": 4,
+  "kho": {
+   "ds": [
+    {
+     "ten": "K"
+    }
+   ]
+  }
+ },
+ "cases": [
+  {
+   "name": "không khai báo danh sách",
+   "label": {
+    "columns": 1
+   },
+   "width": 100,
+   "out": [
+    [
+     "gốc",
+     1
+    ]
+   ],
+   "sheet": [
+    1,
+    100
+   ]
+  },
+  {
+   "name": "số lượng ngoài cùng",
+   "label": {
+    "columns": 2,
+    "gapX": 8,
+    "quantity": "so"
+   },
+   "width": 100,
+   "out": [
+    [
+     "gốc",
+     4
+    ]
+   ],
+   "sheet": [
+    2,
+    208
+   ]
+  },
+  {
+   "name": "danh sách và số lượng",
+   "label": {
+    "columns": 3,
+    "gapX": 8,
+    "edge": 4,
+    "source": "ct",
+    "quantity": "sl"
+   },
+   "width": 100,
+   "out": [
+    [
+     "A",
+     2
+    ],
+    [
+     "B",
+     3
+    ],
+    [
+     "C",
+     0
+    ],
+    [
+     "D",
+     1
+    ],
+    [
+     "E",
+     0
+    ],
+    [
+     "F",
+     1
+    ],
+    [
+     "G",
+     1
+    ]
+   ],
+   "sheet": [
+    3,
+    324
+   ]
+  },
+  {
+   "name": "danh sách rỗng",
+   "label": {
+    "columns": 0,
+    "source": "rong"
+   },
+   "width": 50,
+   "out": [],
+   "sheet": [
+    1,
+    50
+   ]
+  },
+  {
+   "name": "danh sách lồng nhau",
+   "label": {
+    "columns": 1,
+    "source": "kho.ds"
+   },
+   "width": 50,
+   "out": [
+    [
+     "K",
+     1
+    ]
+   ],
+   "sheet": [
+    1,
+    50
+   ]
+  },
+  {
+   "name": "không có trường danh sách",
+   "label": {
+    "columns": 1,
+    "source": "khong_co"
+   },
+   "width": 50,
+   "out": [
+    [
+     "gốc",
+     1
+    ]
+   ],
+   "sheet": [
+    1,
+    50
+   ]
+  }
+ ]
+}

@@ -77,6 +77,28 @@ pub struct TableColumn {
     /// kéo dòng cao lên, chữ không vừa bị cắt và kết thúc bằng "…".
     #[serde(default, rename = "autoHeight")]
     pub auto_height: Option<bool>,
+
+    /// In ảnh, QR hoặc mã vạch thay cho chữ, chỉ ở bảng dữ liệu.
+    #[serde(default)]
+    pub media: Option<CellMedia>,
+}
+
+/// Cột ảnh hoặc mã. Nội dung vẫn lấy từ `fieldName` hoặc `content`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CellMedia {
+    /// image, qr, code128, ean13
+    pub kind: String,
+    /// Khung in, px. Không có `width`: rộng hết ô. Ảnh giữ tỉ lệ trong khung.
+    pub height: f32,
+    #[serde(default)]
+    pub width: Option<f32>,
+    #[serde(default, rename = "showText")]
+    pub show_text: Option<bool>,
+}
+
+impl CellMedia {
+    /// Khoảng trống quanh ảnh, mã trong ô.
+    pub const PAD: f32 = 3.0;
 }
 
 fn default_col_span() -> usize {
@@ -237,4 +259,16 @@ pub struct TableCellLayout {
     /// Ô của một dòng bị tách qua nhiều trang chỉ in các dòng chữ `(từ, số dòng)`.
     #[serde(default)]
     pub lines: Option<(usize, usize)>,
+    #[serde(default)]
+    pub media: Option<CellMedia>,
+}
+
+impl TableCellLayout {
+    /// Chiều cao ô ảnh, mã cần có. Ô trống thì không giữ chỗ cho ảnh.
+    pub fn media_height(&self) -> f32 {
+        match &self.media {
+            Some(m) if !self.content.is_empty() => m.height + 2.0 * CellMedia::PAD,
+            _ => 0.0,
+        }
+    }
 }

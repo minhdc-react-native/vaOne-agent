@@ -24,6 +24,10 @@ impl TextLayout {
         let units_per_em = face.units_per_em() as f32;
         let mut width_units = 0.0;
         for ch in text.chars() {
+            if let Some(em) = crate::checkbox::width(ch) {
+                width_units += em * units_per_em;
+                continue;
+            }
             if let Some(glyph) = face.glyph_index(ch) {
                 if let Some(advance) = face.glyph_hor_advance(glyph) {
                     width_units += advance as f32;
@@ -171,7 +175,11 @@ impl TextLayout {
         // if item.name.as_deref() == Some("text_71j4") {
         //     println!("element={:#?} tokens={:#?}  data={:#?}", item, tokens, data);
         // }
-        let runs = Parser::parse(&tokens, data, ctx);
+        let mut runs = Parser::parse(&tokens, data, ctx);
+        let mark_style = item.style.as_ref().and_then(|s| s.mark_style.as_deref());
+        for run in &mut runs {
+            crate::checkbox::apply_style(&mut run.text, mark_style);
+        }
 
         let words = Self::split_runs(runs);
 

@@ -132,7 +132,7 @@ impl LayoutBuilder {
                 let mut layout = element.clone();
 
                 if let Some(code) = &element.barcode {
-                    layout.content = Some(Scope::new(data, ctx).expand_plain(&code.value));
+                    layout.content = Some(Scope::new(data, ctx).expand_plain(&code.value, None));
                 } else if let Some(field_name) = &element.field_name {
                     if !field_name.trim().is_empty() {
                         layout.content = resolve_value(data, field_name);

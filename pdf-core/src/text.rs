@@ -1,4 +1,5 @@
 use crate::border::Border;
+use crate::checkbox;
 use crate::fonts::PdfFonts;
 use crate::layout::TextLayout;
 use crate::models::{ElementStyle, TextElement, TextLayoutResult, TextStyle};
@@ -88,10 +89,38 @@ pub fn draw_text(
                 size: Unit::px_to_pt(font_size),
             });
 
-            ops.push(Op::WriteText {
-                items: vec![TextItem::Text(run.text.clone())],
-                font: font.id.clone(),
-            });
+            if run.text.contains(checkbox::is_mark) {
+                // Ô đánh dấu là hình vẽ nên phải ra khỏi khối chữ rồi đặt lại con trỏ.
+                let mut part_x = current_x;
+                for part in checkbox::split(&run.text) {
+                    let mark = part.chars().next().filter(|c| checkbox::is_mark(*c));
+                    if let Some(mark) = mark {
+                        ops.push(Op::EndTextSection);
+                        let color = checkbox::color(mark, &base_style).or(style.color.as_deref()).unwrap_or("#000000");
+                        checkbox::draw(ops, fonts, mark, part_x, y, font_size, color);
+                        ops.push(Op::StartTextSection);
+                    } else {
+                        ops.push(Op::WriteText {
+                            items: vec![TextItem::Text(part.to_string())],
+                            font: font.id.clone(),
+                        });
+                    }
+                    part_x += TextLayout::measure_string(fonts, part, font_size, style.bold, style.italic);
+                    if mark.is_some() {
+                        ops.push(Op::SetTextCursor {
+                            pos: Point {
+                                x: Unit::px_to_mm(part_x).into(),
+                                y: Unit::px_to_mm(y).into(),
+                            },
+                        });
+                    }
+                }
+            } else {
+                ops.push(Op::WriteText {
+                    items: vec![TextItem::Text(run.text.clone())],
+                    font: font.id.clone(),
+                });
+            }
 
             // underline
             if style.underline {

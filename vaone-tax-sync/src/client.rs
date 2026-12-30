@@ -70,6 +70,18 @@ fn detail_url(invoice_type: u8) -> &'static str {
     }
 }
 
+/// Cơ quan thuế báo hóa đơn không có hồ sơ gốc, tức là không có XML để tải.
+///
+/// Nhận biết theo `message` trong JSON trả về, không theo mã HTTP, vì các lỗi
+/// tạm thời của máy chủ cũng có thể dùng cùng mã.
+fn is_missing_original(body: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(body).is_ok_and(|body| {
+        body["message"]
+            .as_str()
+            .is_some_and(|message| message.to_lowercase().contains("không tồn tại hồ sơ gốc"))
+    })
+}
+
 /// Đọc XML trong file ZIP cơ quan thuế trả về.
 ///
 /// Trả None chỉ khi ZIP đọc được nhưng không có dữ liệu XML. ZIP hỏng là lỗi,
@@ -159,12 +171,14 @@ impl TaxClient {
         ))
     }
 
-    async fn get_bytes(
+    /// Tải file ZIP chứa XML. Trả None nếu cơ quan thuế báo hóa đơn không có
+    /// hồ sơ gốc; mọi lỗi khác vẫn là lỗi để lượt sau tải lại.
+    async fn get_xml_zip(
         &self,
         url: &str,
         query: &[(&str, String)],
         token: &str,
-    ) -> anyhow::Result<Vec<u8>> {
+    ) -> anyhow::Result<Option<Vec<u8>>> {
         let url = url.to_string();
         let query = query.to_vec();
         let token = token.to_string();
@@ -190,12 +204,21 @@ impl TaxClient {
                     .await?;
 
                 if !status.is_success() {
-                    return Err(status_error(status));
+                    let missing = status != StatusCode::UNAUTHORIZED
+                        && response
+                            .bytes()
+                            .await
+                            .is_ok_and(|body| is_missing_original(&body));
+                    if !missing {
+                        return Err(status_error(status));
+                    }
+                    queue_for_429.reset_blocks(&tax_code);
+                    return Ok(None);
                 }
                 queue_for_429.reset_blocks(&tax_code);
 
                 let bytes = response.bytes().await?.to_vec();
-                Ok(bytes)
+                Ok((!is_missing_original(&bytes)).then_some(bytes))
             })
             .await
     }
@@ -600,7 +623,7 @@ impl TaxClient {
 
         let result: Result<Option<String>> = async {
             let bytes = self
-                .get_bytes(
+                .get_xml_zip(
                     base_url,
                     &[
                         ("nbmst", nbmst.to_string()),
@@ -612,14 +635,17 @@ impl TaxClient {
                 )
                 .await?;
 
-            xml_from_zip(bytes, shdon)
+            match bytes {
+                Some(bytes) => xml_from_zip(bytes, shdon),
+                None => Ok(None),
+            }
         }
         .await;
 
         match &result {
             Ok(Some(_)) => {}
             Ok(None) => {
-                eprintln!("[tax-sync] ZIP không có XML, chuyển sang lấy JSON, shdon={shdon}")
+                eprintln!("[tax-sync] Hóa đơn không có XML, chuyển sang lấy JSON, shdon={shdon}")
             }
             Err(err) => eprintln!("[tax-sync] Lỗi khi lấy XML, shdon={shdon}: {err}"),
         }
@@ -701,24 +727,55 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn only_http_401_means_the_token_was_rejected() {
+    fn test_client() -> TaxClient {
         let (_settings, receiver) = tokio::sync::watch::channel(SyncSettings {
             tax_delay_ms: 0,
             ..Default::default()
         });
-        let client = TaxClient::new(
+        TaxClient::new(
             "0101234567".to_string(),
             GlobalRequestQueue::new(receiver),
             CancellationToken::new(),
         )
-        .unwrap();
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn missing_original_means_no_xml_whatever_the_http_status() {
+        const MISSING: &str = r#"{
+            "timestamp": "30/12/2026 11:20:32",
+            "message": "Không tồn tại hồ sơ gốc của hóa đơn.",
+            "details": "",
+            "path": "uri=/invoices/export-xml"
+        }"#;
+        const OTHER: &str = r#"{"message": "Lỗi hệ thống", "path": "uri=/invoices/export-xml"}"#;
+        let client = test_client();
+
+        for status in [200, 400, 404, 500] {
+            let url = serve(move |_| (status, MISSING));
+            let zip = client.get_xml_zip(&url, &[], "t").await.unwrap();
+            assert_eq!(zip, None, "HTTP {status}");
+        }
+
+        // Lỗi khác, token bị từ chối và 429 vẫn là lỗi để tải lại XML.
+        for (status, body) in [(500, OTHER), (404, ""), (401, MISSING), (429, MISSING)] {
+            let url = serve(move |_| (status, body));
+            assert!(
+                client.get_xml_zip(&url, &[], "t").await.is_err(),
+                "HTTP {status}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn only_http_401_means_the_token_was_rejected() {
+        let client = test_client();
 
         for (status, rejected) in [(401, true), (403, false), (500, false)] {
             let url = serve(move |_| (status, "{}"));
             for error in [
                 client.get_json(&url, "t", None).await.unwrap_err(),
-                client.get_bytes(&url, &[], "t").await.unwrap_err(),
+                client.get_xml_zip(&url, &[], "t").await.unwrap_err(),
             ] {
                 let found = error
                     .downcast_ref::<TaxSyncError>()

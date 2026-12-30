@@ -1,11 +1,13 @@
-use printpdf::Op;
+use printpdf::{Op, PdfDocument};
 
 use crate::{
+    barcode::{self, Barcode},
     fonts::PdfFonts,
+    image::render_image_fit,
     layout::TextLayout,
-    models::{ElementStyle, TextElement, TextLayoutResult},
+    models::{ElementStyle, LRCElement, TextElement, TextLayoutResult},
     table::{
-        models::{TableCellLayout, TableLayoutResult, TableRowLayout},
+        models::{CellMedia, TableCellLayout, TableLayoutResult, TableRowLayout},
         rect::Rect,
         table_border::TableBorder,
     },
@@ -16,6 +18,7 @@ pub struct TableRenderer;
 
 impl TableRenderer {
     pub fn draw(
+        doc: &mut PdfDocument,
         ops: &mut Vec<Op>,
         layout: &TableLayoutResult,
         fonts: &PdfFonts,
@@ -31,7 +34,7 @@ impl TableRenderer {
             }
             TableBorder::draw_edges(ops, fonts, layout, style, page_height);
             for cell in cells() {
-                Self::draw_content(ops, cell, fonts, page_height, ctx.clone());
+                Self::draw_content(doc, ops, cell, fonts, page_height, ctx.clone());
             }
             return;
         }
@@ -41,14 +44,15 @@ impl TableRenderer {
         let border_width = style.border_width.unwrap_or(0.0);
         // header
         for row in &layout.headers {
-            Self::draw_row(ops, row, fonts, border_width, page_height, ctx.clone());
+            Self::draw_row(doc, ops, row, fonts, border_width, page_height, ctx.clone());
         }
         //body
         for row in &layout.rows {
-            Self::draw_row(ops, row, fonts, border_width, page_height, ctx.clone());
+            Self::draw_row(doc, ops, row, fonts, border_width, page_height, ctx.clone());
         }
     }
     fn draw_row(
+        doc: &mut PdfDocument,
         ops: &mut Vec<Op>,
         row: &TableRowLayout,
         fonts: &PdfFonts,
@@ -57,10 +61,11 @@ impl TableRenderer {
         ctx: FormatterContext,
     ) {
         for cell in &row.cells {
-            Self::draw_cell(ops, cell, fonts, border_width, page_height, ctx.clone());
+            Self::draw_cell(doc, ops, cell, fonts, border_width, page_height, ctx.clone());
         }
     }
     fn draw_cell(
+        doc: &mut PdfDocument,
         ops: &mut Vec<Op>,
         cell: &TableCellLayout,
         fonts: &PdfFonts,
@@ -73,16 +78,22 @@ impl TableRenderer {
         //--------------------------------------------------
 
         Self::draw_background(ops, cell, fonts, border_width, page_height);
-        Self::draw_content(ops, cell, fonts, page_height, ctx);
+        Self::draw_content(doc, ops, cell, fonts, page_height, ctx);
     }
 
     fn draw_content(
+        doc: &mut PdfDocument,
         ops: &mut Vec<Op>,
         cell: &TableCellLayout,
         fonts: &PdfFonts,
         page_height: f32,
         ctx: FormatterContext,
     ) {
+        if let Some(media) = &cell.media {
+            Self::draw_media(doc, ops, cell, media, fonts, page_height);
+            return;
+        }
+
         //--------------------------------------------------
         // Text
         //--------------------------------------------------
@@ -114,6 +125,53 @@ impl TableRenderer {
             layout.lines = layout.lines.into_iter().skip(from).take(count).collect();
         }
         text::draw_text(ops, &fonts, &text, &layout, page_height);
+    }
+
+    fn draw_media(
+        doc: &mut PdfDocument,
+        ops: &mut Vec<Op>,
+        cell: &TableCellLayout,
+        media: &CellMedia,
+        fonts: &PdfFonts,
+        page_height: f32,
+    ) {
+        if cell.content.is_empty() {
+            return;
+        }
+        const PAD: f32 = CellMedia::PAD;
+        let room = (cell.width - 2.0 * PAD).max(0.0);
+        let width = media.width.unwrap_or(room).min(room);
+        let left = match cell.style.text_align.as_deref() {
+            Some("center") => (room - width) / 2.0,
+            Some("right") => room - width,
+            _ => 0.0,
+        };
+        let free = cell.height - 2.0 * PAD - media.height;
+        let top = match cell.style.vertical_align.as_deref() {
+            Some("middle") => free / 2.0,
+            Some("bottom") => free,
+            _ => 0.0,
+        };
+        let element = LRCElement {
+            name: None,
+            x: cell.x + PAD + left,
+            y: cell.y + PAD + top,
+            field_name: None,
+            content: Some(cell.content.clone()),
+            width,
+            height: media.height,
+            visible_if: None,
+            // Nền của ô đã tô rồi.
+            style: Some(ElementStyle { background_color: None, ..cell.style.clone() }),
+            visible: None,
+            barcode: None,
+        };
+        if media.kind == "image" {
+            let _ = render_image_fit(doc, ops, &element, page_height);
+        } else {
+            let code = Barcode { kind: media.kind.clone(), value: String::new(), show_text: media.show_text };
+            barcode::draw(ops, fonts, &element, &code, page_height);
+        }
     }
 
     fn draw_background(

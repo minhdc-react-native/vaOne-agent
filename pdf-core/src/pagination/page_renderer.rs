@@ -69,6 +69,7 @@ impl PageRenderer {
                     PageItem::Table { element, layout } => {
                         if let Some(style) = &element.style {
                             TableRenderer::draw(
+                                doc,
                                 &mut ops,
                                 &layout,
                                 fonts,

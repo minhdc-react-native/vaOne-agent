@@ -56,6 +56,9 @@ pub struct PdfTemplate {
     /// Lề trang (px). Mẫu cũ không có thì dùng lề mặc định.
     #[serde(default)]
     pub margins: Option<PageMargins>,
+    /// Có thì đây là mẫu tem nhãn.
+    #[serde(default)]
+    pub label: Option<crate::label::LabelConfig>,
     pub elements: Vec<Element>,
 }
 
@@ -320,6 +323,20 @@ pub struct ElementStyle {
     #[serde(rename = "keepGroup")]
     pub keep_group: Option<String>,
 
+    /// Kiểu vẽ ô đánh dấu ☑/☐: "switch" là công tắc, không khai báo là ô vuông.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "markStyle")]
+    pub mark_style: Option<String>,
+
+    /// Màu ô đánh dấu khi bật và khi tắt, không khai báo thì theo màu chữ.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "activeColor")]
+    pub active_color: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "inactiveColor")]
+    pub inactive_color: Option<String>,
+
     /// Viền riêng từng cạnh. Ở ô: viền của ô. Ở bảng, Grid: viền khung ngoài.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub borders: Option<crate::edges::Borders>,
@@ -354,6 +371,9 @@ impl Default for ElementStyle {
             margin_bottom: None,
             fix_position: None,
             keep_group: None,
+            mark_style: None,
+            active_color: None,
+            inactive_color: None,
             borders: None,
         }
     }

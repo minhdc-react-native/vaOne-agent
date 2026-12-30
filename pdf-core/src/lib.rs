@@ -6,9 +6,11 @@ pub mod renderer;
 
 pub mod binder;
 pub mod border;
+pub mod checkbox;
 pub mod fonts;
 pub mod image;
 pub mod qr;
+pub mod label;
 pub mod layout;
 pub mod pagination;
 pub mod state;

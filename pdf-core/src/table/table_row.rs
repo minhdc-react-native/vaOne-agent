@@ -1,5 +1,6 @@
+use crate::template::tag::break_lines;
 use crate::table::style_class_name::class_name_to_style;
-use crate::template::expr::Scope;
+use crate::template::expr::{unescape_literal, Scope};
 use crate::template::formatter::FORMATTERS;
 use crate::template::models::FormatterContext;
 use crate::utils::resolve_value;
@@ -152,11 +153,19 @@ impl TableRow {
             height: 0.0,
             row_span: 1,
             col_span: 1,
-            content: Self::cell_content(column, scope, Some(item), ctx),
+            content: match &column.media {
+                // Giá trị của ảnh, mã: không áp định dạng.
+                Some(_) => {
+                    let raw = TableColumn { format_string: None, ..column.clone() };
+                    unescape_literal(&Self::cell_content(&raw, scope, Some(item), ctx)).trim().to_string()
+                }
+                None => Self::cell_content(column, scope, Some(item), ctx),
+            },
             style,
             is_row: true,
             auto_height: column.auto_height.unwrap_or(true),
             lines: None,
+            media: column.media.clone(),
         }
     }
 
@@ -174,11 +183,15 @@ impl TableRow {
             let value = resolve_value(data, &column.field_name)
                 .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string))
                 .unwrap_or_default();
-            return Self::apply_format(ctx, value, format);
+            let text = Self::apply_format(ctx, value, format);
+            return if column.media.is_some() { text } else { break_lines(&text) };
         }
         let content = column.content.clone().unwrap_or_default();
         if !content.contains('{') {
             return Self::apply_format(ctx, content, format);
+        }
+        if column.media.is_some() {
+            return scope.expand_plain(&content, item);
         }
         let number = matches!(
             format.as_deref(),
@@ -214,6 +227,7 @@ impl TableRow {
                     Value::String(format.to_string()),
                 ],
             ),
+            "BOOL" => ("checkbox", vec![Value::String(value)]),
             _ => (
                 "formatDate",
                 vec![Value::String(value), Value::String(format.to_string())],
@@ -286,6 +300,9 @@ impl TableRow {
             .cells
             .iter()
             .map(|cell| {
+                if cell.media.is_some() {
+                    return Vec::new();
+                }
                 Self::measure_cell(fonts, page_height, cell, ctx)
                     .lines
                     .iter()
@@ -295,10 +312,19 @@ impl TableRow {
             .collect();
         let mut next = vec![0; line.cells.len()];
         let mut out = Vec::new();
-        while next.iter().zip(&heights).any(|(n, h)| *n < h.len()) {
+        loop {
+            let first = out.is_empty();
             let mut part = line.clone();
             part.height = PADDING;
             for ((cell, from), lines) in part.cells.iter_mut().zip(&mut next).zip(&heights) {
+                // Ảnh, mã không tách được: in trọn ở phần đầu.
+                if cell.media.is_some() {
+                    if !first {
+                        cell.content.clear();
+                    }
+                    part.height = part.height.max(cell.media_height());
+                    continue;
+                }
                 let mut used = 0.0;
                 let count = lines[*from..]
                     .iter()
@@ -323,8 +349,10 @@ impl TableRow {
                 cell.height = part.height;
             }
             out.push(part);
+            if next.iter().zip(&heights).all(|(n, h)| *n >= h.len()) {
+                return out;
+            }
         }
-        out
     }
 
     /// Dàn chữ của một ô với đúng bề rộng khi in.
@@ -373,6 +401,10 @@ impl TableRow {
         let mut max_height = DEFAULT_ROW_HEIGHT;
 
         for cell in cells {
+            if cell.media.is_some() {
+                max_height = max_height.max(cell.media_height());
+                continue;
+            }
             let layout = Self::measure_cell(fonts, page_height, cell, &ctx);
 
             // padding trên + dưới

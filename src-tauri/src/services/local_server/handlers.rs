@@ -18,6 +18,7 @@ use axum::body::Body;
 use axum::http::HeaderMap;
 use axum::response::IntoResponse;
 use axum::Json;
+use futures_util::StreamExt;
 use pdf_core::models::Element;
 use pdf_core::models::PdfTemplate;
 use pdf_core::renderer;
@@ -27,8 +28,10 @@ use reqwest::header::CONTENT_TYPE;
 use reqwest::StatusCode;
 use serde::Deserialize;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::env;
 use std::fs;
+use std::time::Duration;
 use tauri::{Emitter, Manager};
 use uuid::Uuid;
 
@@ -158,11 +161,13 @@ pub async fn render_pdf(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
+    let runtime = tokio::runtime::Handle::current();
     tokio::task::spawn_blocking(move || {
-        renderer::render_page(
+        renderer::render_page_with(
             reports,
             datas,
             output_clone.to_str().unwrap(),
+            |urls| runtime.block_on(download_images(urls)),
             &mut progress,
         )
         .map_err(|e| e.to_string())
@@ -238,6 +243,31 @@ pub async fn get_printers() -> impl IntoResponse {
         Ok(list) => Json(list).into_response(),
         Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response(),
     }
+}
+
+/// Tải các ảnh là link nằm trong dữ liệu in. Ảnh lỗi chỉ ghi log và để trống chỗ đó,
+/// không làm hỏng cả bản in.
+async fn download_images(urls: Vec<String>) -> HashMap<String, String> {
+    const AT_ONCE: usize = 8;
+    const TIMEOUT: Duration = Duration::from_secs(20);
+
+    futures_util::stream::iter(urls)
+        .map(|url| async move {
+            let result = tokio::time::timeout(TIMEOUT, get_image_base64(&url))
+                .await
+                .unwrap_or_else(|_| Err("quá thời gian chờ".to_string()));
+            match result {
+                Ok(base64) => Some((url, base64)),
+                Err(e) => {
+                    eprintln!("Không tải được ảnh {url}: {e}");
+                    None
+                }
+            }
+        })
+        .buffer_unordered(AT_ONCE)
+        .filter_map(|x| async move { x })
+        .collect()
+        .await
 }
 
 async fn prepare_reports(reports: &mut Vec<PdfTemplate>, datas: &Vec<Value>) -> anyhow::Result<()> {

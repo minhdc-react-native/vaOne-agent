@@ -8,6 +8,18 @@ use crate::models::TextStyle;
 /// Ký tự đại diện cho `<br>` trong các đoạn chữ.
 pub const LINE_BREAK: char = '\u{2028}';
 
+/// Xuống dòng nằm trong giá trị dữ liệu thì in thành dòng mới; ở đầu và cuối giá trị
+/// thì bỏ qua để không thừa dòng trống.
+pub fn break_lines(value: &str) -> String {
+    let core = value.trim();
+    if !core.contains(['\r', '\n']) {
+        return value.to_string();
+    }
+    let start = value.len() - value.trim_start().len();
+    let lines = core.replace("\r\n", "\u{2028}").replace(['\r', '\n'], "\u{2028}");
+    format!("{}{lines}{}", &value[..start], &value[start + core.len()..])
+}
+
 const MIN_SIZE: f32 = 4.0;
 const MAX_SIZE: f32 = 200.0;
 

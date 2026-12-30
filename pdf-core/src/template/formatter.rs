@@ -22,6 +22,8 @@ impl FormatterRegistry {
         map.insert("dateMonthYear".to_string(), date_month_year as FormatterFn);
         map.insert("formatNumber".to_string(), format_number as FormatterFn);
 
+        map.insert("checkbox".to_string(), checkbox as FormatterFn);
+
         Self { map }
     }
 
@@ -139,6 +141,11 @@ fn date_month_year(_ctx: &FormatterContext, args: &[Value]) -> Result<String> {
     }
 
     Err(anyhow!("Invalid date: {}", value))
+}
+
+fn checkbox(_ctx: &FormatterContext, args: &[Value]) -> Result<String> {
+    let value = args.first().map(crate::utils::value_to_string).unwrap_or_default();
+    Ok(crate::checkbox::format(&value))
 }
 
 fn format_number(ctx: &FormatterContext, args: &[Value]) -> Result<String> {

@@ -4,7 +4,7 @@ use crate::models::TextRun;
 use crate::template::{
     evaluator::Evaluator,
     models::FormatterContext,
-    tag::{Tag, TagStack, LINE_BREAK},
+    tag::{break_lines, Tag, TagStack, LINE_BREAK},
     tokenizer::Token,
 };
 
@@ -29,7 +29,7 @@ impl Parser {
                 Token::Text(text) if text.is_empty() => continue,
                 Token::Text(text) => text.clone(),
                 Token::Expression(expr) => {
-                    Evaluator::evaluate(expr, data, ctx.clone()).unwrap_or_default()
+                    break_lines(&Evaluator::evaluate(expr, data, ctx.clone()).unwrap_or_default())
                 }
             };
 
