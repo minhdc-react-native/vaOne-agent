@@ -15,8 +15,12 @@ const TRAY_ORIGINS: &[&str] = &["tauri://localhost", "http://tauri.localhost"];
 
 /// Các đường phục vụ in: trang web cài riêng đã khai báo gọi được dù chưa có tài khoản.
 /// Không thêm đường nào đọc hóa đơn, token hay điều khiển plugin vào đây.
+///
+/// `/ws` có trong này vì web chỉ cho in khi nối được `/ws`. Trang không có tài khoản
+/// không nộp được token (`/sync_token`) nên không nhận sự kiện nào qua đó.
 const PRINT_PATHS: &[&str] = &[
     "/ping",
+    "/ws",
     "/get_printer",
     "/render_pdf",
     "/pdf_info",
@@ -91,9 +95,8 @@ mod tests {
         for path in ["/render_pdf", "/pdf_info"] {
             assert_ne!(status(Method::POST, path).await, 403, "{path}");
         }
-        for path in ["/ws", "/web-sync"] {
-            assert_eq!(status(Method::GET, path).await, 403, "{path}");
-        }
+        assert_ne!(status(Method::GET, "/ws").await, 403);
+        assert_eq!(status(Method::GET, "/web-sync").await, 403);
         for path in ["/sync_token", "/message", "/open_tray_page", "/exit"] {
             assert_eq!(status(Method::POST, path).await, 403, "{path}");
         }
