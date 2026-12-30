@@ -11,12 +11,10 @@ use crate::database::{db_error, Database};
 use crate::error::{Result, TaxSyncError};
 
 const SETTINGS_KEY: &str = "sync_settings";
-/// Trang web cài riêng theo đường dẫn API: `{ "http://api": "http://web" }`.
-const WEB_ORIGINS_KEY: &str = "web_origins";
-
-fn api_key(url_api: &str) -> &str {
-    url_api.trim().trim_end_matches('/')
-}
+/// Mọi trang web đã được tạo file mở trên Desktop: `["http://web"]`.
+const WEB_ORIGIN_LIST_KEY: &str = "web_origin_list";
+/// Bản cũ lưu theo đường dẫn API: `{ "http://api": "http://web" }`. Chỉ còn đọc.
+const OLD_WEB_ORIGINS_KEY: &str = "web_origins";
 
 /// Số hóa đơn tối thiểu đọc từ SQLite cho mỗi lượt đẩy của một tài khoản.
 const UPLOAD_FETCH_SIZE: u32 = 100;
@@ -161,45 +159,34 @@ impl Database {
         Ok(())
     }
 
-    fn web_origins(&self) -> Result<BTreeMap<String, String>> {
-        match self.load_setting(WEB_ORIGINS_KEY)? {
-            Some(raw) => {
-                serde_json::from_str(&raw).map_err(|e| TaxSyncError::InvalidConfig(e.to_string()))
-            }
-            None => Ok(BTreeMap::new()),
-        }
-    }
-
-    /// Ghi origin trang web của một đường dẫn API, thay origin cũ nếu có.
-    pub fn save_web_origin(&self, url_api: &str, origin: &str) -> Result<()> {
+    /// Cho trang web vừa được tạo file mở trên Desktop kết nối với plugin.
+    pub fn save_web_origin(&self, origin: &str) -> Result<()> {
         let mut origins = self.web_origins()?;
-        origins.insert(api_key(url_api).to_string(), origin.to_string());
+        if origins.iter().any(|o| o == origin) {
+            return Ok(());
+        }
+        origins.push(origin.to_string());
         let raw = serde_json::to_string(&origins)
             .map_err(|e| TaxSyncError::InvalidConfig(e.to_string()))?;
-        self.save_setting(WEB_ORIGINS_KEY, &raw)
+        self.save_setting(WEB_ORIGIN_LIST_KEY, &raw)
     }
 
-    /// Origin mọi trang web cài riêng đã khai báo, kể cả khi không có tài khoản.
-    pub fn declared_web_origins(&self) -> Result<Vec<String>> {
-        Ok(self.web_origins()?.into_values().collect())
-    }
-
-    /// Origin các trang web cài riêng mà vẫn còn tài khoản khai báo đường dẫn API.
-    pub fn active_web_origins(&self) -> Result<Vec<String>> {
-        let origins = self.web_origins()?;
-        if origins.is_empty() {
-            return Ok(Vec::new());
+    /// Origin mọi trang web đã được tạo file mở trên Desktop.
+    pub fn web_origins(&self) -> Result<Vec<String>> {
+        let invalid = |e: serde_json::Error| TaxSyncError::InvalidConfig(e.to_string());
+        let mut origins: Vec<String> = match self.load_setting(WEB_ORIGIN_LIST_KEY)? {
+            Some(raw) => serde_json::from_str(&raw).map_err(invalid)?,
+            None => Vec::new(),
+        };
+        if let Some(raw) = self.load_setting(OLD_WEB_ORIGINS_KEY)? {
+            let old: BTreeMap<String, String> = serde_json::from_str(&raw).map_err(invalid)?;
+            for origin in old.into_values() {
+                if !origins.contains(&origin) {
+                    origins.push(origin);
+                }
+            }
         }
-        let accounts = self.get_tax_accounts()?;
-        Ok(origins
-            .into_iter()
-            .filter(|(api, _)| {
-                accounts
-                    .iter()
-                    .any(|a| a.url_api.as_deref().is_some_and(|url| api_key(url) == api))
-            })
-            .map(|(_, origin)| origin)
-            .collect())
+        Ok(origins)
     }
 
     /// Đọc cấu hình đồng bộ; chưa lưu lần nào thì trả giá trị mặc định.
@@ -291,26 +278,19 @@ mod tests {
     }
 
     #[test]
-    fn web_origin_follows_accounts() {
+    fn web_origins_are_kept_once_including_old_ones() {
         let dir = std::env::temp_dir().join(format!("vaone-origins-{}", uuid::Uuid::new_v4()));
         let db = Database::new(dir.join("test.sqlite3")).unwrap();
-        let run = |sql: &str| db.connect().unwrap().execute(sql, []).unwrap();
+        assert!(db.web_origins().unwrap().is_empty());
 
-        db.save_web_origin("http://api:1/", "http://web:1").unwrap();
-        assert!(db.active_web_origins().unwrap().is_empty());
-        assert_eq!(db.declared_web_origins().unwrap(), ["http://web:1"]);
+        let old = r#"{"http://api:1":"http://web:1","http://api:2":"http://web:1"}"#;
+        db.save_setting(OLD_WEB_ORIGINS_KEY, old).unwrap();
+        assert_eq!(db.web_origins().unwrap(), ["http://web:1"]);
 
-        run("INSERT INTO tax_accounts (tax_code, username, password_key, start_date, url_api)
-             VALUES ('1', 'u', 'k', '2026-12-01', ' http://api:1 ')");
-        assert_eq!(db.active_web_origins().unwrap(), ["http://web:1"]);
-
-        // Đổi địa chỉ web thì địa chỉ cũ hết hiệu lực.
-        db.save_web_origin("http://api:1", "http://web:2").unwrap();
-        assert_eq!(db.active_web_origins().unwrap(), ["http://web:2"]);
-        assert_eq!(db.declared_web_origins().unwrap(), ["http://web:2"]);
-
-        run("UPDATE tax_accounts SET url_api = NULL");
-        assert!(db.active_web_origins().unwrap().is_empty());
+        for origin in ["http://web:2", "http://web:1", "http://web:2"] {
+            db.save_web_origin(origin).unwrap();
+        }
+        assert_eq!(db.web_origins().unwrap(), ["http://web:1", "http://web:2"]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -116,16 +116,6 @@ pub async fn sync_invoices_via_web(
 }
 
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChromeLauncher {
-    /// Tên file vừa tạo trên Desktop.
-    file: String,
-    /// false: trang web mới chỉ in được, muốn đồng bộ hóa đơn thì cần lưu tài khoản
-    /// với đường dẫn API này.
-    origin_allowed: bool,
-}
-
-#[derive(Serialize)]
 pub struct BrowserView {
     id: &'static str,
     name: &'static str,
@@ -152,14 +142,14 @@ pub async fn get_launcher_browsers() -> Result<Vec<BrowserView>, String> {
 
 /// Tạo trên Desktop file mở trình duyệt vào trang web `http://` cài riêng,
 /// đúng loại cho hệ điều hành đang chạy plugin, và cho trang đó kết nối.
+/// Trả về tên file vừa tạo.
 #[tauri::command]
 pub async fn create_chrome_launcher(
     web_url: String,
-    url_api: String,
     app_name: String,
     browser_id: String,
     db: State<'_, Database>,
-) -> Result<ChromeLauncher, String> {
+) -> Result<String, String> {
     let db = db.inner().clone();
     run_blocking(move || {
         if app_name.is_empty() || !app_name.chars().all(|c| c.is_ascii_alphanumeric()) {
@@ -172,16 +162,13 @@ pub async fn create_chrome_launcher(
             .ok_or("Không tìm thấy trình duyệt đã chọn trên máy này")?;
         let desktop = dirs::desktop_dir().ok_or("Không tìm thấy thư mục Desktop")?;
         let path = chrome_launcher::create(&desktop, &app_name, &address, browser)?;
-        db.save_web_origin(&url_api, &address.origin)
+        db.save_web_origin(&address.origin)
             .map_err(|e| e.to_string())?;
         web_sync::reload_custom_origins(&db);
-        Ok(ChromeLauncher {
-            file: path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default(),
-            origin_allowed: web_sync::origin_allowed(&address.origin),
-        })
+        Ok(path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default())
     })
     .await
 }

@@ -7,12 +7,6 @@ import { showNotification } from "../lib/notification";
 import { dialog } from "./dialog.service";
 import type { TypeApp } from "./taxAccountService";
 
-interface ChromeLauncher {
-    file: string;
-    /** false: chưa có tài khoản nào lưu đường dẫn API này nên web chỉ in được, chưa đồng bộ hóa đơn. */
-    originAllowed: boolean;
-}
-
 interface Browser {
     id: string;
     name: string;
@@ -116,18 +110,12 @@ export async function createChromeLauncher(urlApi: string, typeApp: TypeApp) {
         );
         if (!confirmed) return;
 
-        const { file, originAllowed } = await invoke<ChromeLauncher>("create_chrome_launcher", {
+        const file = await invoke<string>("create_chrome_launcher", {
             ...value,
-            urlApi,
             appName: typeApp,
         });
         localStorage.setItem(key, value.webUrl.trim());
         showNotification({ type: "success", message: `Đã tạo trên Desktop: ${file}` });
-        if (!originAllowed) showNotification({
-            type: "info",
-            message: "Trang web đã in được qua plugin. Nếu muốn đồng bộ hóa đơn thì cần lưu thêm tài khoản với đường dẫn API này.",
-            duration: 15000,
-        });
     } catch (error) {
         showNotification({ type: "error", message: error instanceof Error ? error.message : String(error) });
     }
