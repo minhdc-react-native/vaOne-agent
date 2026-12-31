@@ -91,7 +91,10 @@ export default function SettingsPage() {
         <AppWindow title="Cài đặt" config={config}>
             <div className="grid h-full w-full grid-cols-2 content-start gap-2 bg-background p-2">
                 <div className="space-y-3 rounded-lg border border-border bg-white p-4">
-                    <div className="text-lg flex text-gray-500"><span className="pr-1 font-semibold text-primary">vaOne</span>plugin</div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="text-lg flex text-gray-500"><span className="pr-1 font-semibold text-primary">vaOne</span>plugin</div>
+                        <span className="rounded-full bg-primary-soft px-2.5 py-1 text-xs font-semibold whitespace-nowrap text-primary">Bản quyền © VACOM.,JSC</span>
+                    </div>
                     <Switch
                         label="Tự khởi động"
                         description="Mở ứng dụng khi đăng nhập vào máy."
