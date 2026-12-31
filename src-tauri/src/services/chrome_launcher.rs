@@ -2,7 +2,7 @@
 //!
 //! Chrome chặn trang `http://` gọi plugin ở `127.0.0.1`. File tạo ra mở trình
 //! duyệt bằng hồ sơ riêng và tắt kiểm tra đó, hồ sơ thường ngày không bị ảnh hưởng.
-//! Safari, Firefox không có tùy chọn này nên file chỉ mở trang như bình thường.
+//! Safari, Firefox không chặn nên file chỉ mở trang như bình thường.
 //!
 //! Mac dùng gói `.app`, Windows dùng shortcut `.lnk` (file `.bat` không đặt được
 //! icon và hiện cửa sổ đen khi mở). Mỗi sản phẩm một icon, tạo bằng
@@ -41,7 +41,7 @@ pub struct Browser {
     /// Đường dẫn trên Windows, tính từ Program Files hoặc LocalAppData.
     windows: Option<&'static str>,
     /// Nhân Chromium: tắt được kiểm tra chặn kết nối tới plugin.
-    pub chromium: bool,
+    chromium: bool,
 }
 
 /// Theo thứ tự ưu tiên.

@@ -138,8 +138,6 @@ pub async fn remove_web_origin(origin: String, db: State<'_, Database>) -> Resul
 pub struct BrowserView {
     id: &'static str,
     name: &'static str,
-    /// false: chưa chắc trang mở bằng trình duyệt này kết nối được plugin.
-    connects: bool,
 }
 
 /// Các trình duyệt đang cài mà tạo được file mở web, ưu tiên Chrome.
@@ -151,8 +149,6 @@ pub async fn get_launcher_browsers() -> Result<Vec<BrowserView>, String> {
             .map(|b| BrowserView {
                 id: b.id,
                 name: b.name,
-                // Safari không chặn trang http:// gọi plugin (đã thử với Safari 27).
-                connects: b.chromium || b.id == "safari",
             })
             .collect())
     })

@@ -10,8 +10,6 @@ import type { TypeApp } from "./taxAccountService";
 interface Browser {
     id: string;
     name: string;
-    /** false: chưa chắc trang mở bằng trình duyệt này kết nối được plugin. */
-    connects: boolean;
 }
 
 /**
@@ -83,8 +81,6 @@ function Choice<T extends string>({ label, options, initial, onChange }: ChoiceP
 
 /** Ghi thẳng vào `value` vì hộp thoại chỉ trả về đồng ý hay hủy. */
 function LauncherForm({ value, browsers, chooseApp }: { value: FormValue; browsers: Browser[]; chooseApp: boolean }) {
-    const [browserId, setBrowserId] = useState(value.browserId);
-    const selected = browsers.find((b) => b.id === browserId);
     return (
         <div className="flex flex-col gap-4 pt-2 text-xs">
             <Input
@@ -107,17 +103,8 @@ function LauncherForm({ value, browsers, chooseApp }: { value: FormValue; browse
                 label="Mở bằng trình duyệt"
                 options={browsers}
                 initial={value.browserId}
-                onChange={(id) => {
-                    value.browserId = id;
-                    setBrowserId(id);
-                }}
+                onChange={(id) => { value.browserId = id; }}
             />
-            {selected && !selected.connects && (
-                <p className="text-yellow-700">
-                    Trang mở bằng {selected.name} có thể không kết nối được với plugin.
-                    Nên chọn trình duyệt khác nếu máy có.
-                </p>
-            )}
         </div>
     );
 }
